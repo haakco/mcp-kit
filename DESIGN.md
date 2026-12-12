@@ -40,7 +40,7 @@ The kit deliberately does **not**:
 | Decision | Choice | Rationale |
 |---|---|---|
 | **MCP SDK** | `github.com/modelcontextprotocol/go-sdk` v1.5.0+ (official) | Anthropic-maintained, ecosystem direction, Vorrent's cycle-1 lessons (TQ-01..03, OG-04..05, FP-01) already proven against it. skills-mcp migrates from `mark3labs/mcp-go` as part of adopting the kit. |
-| **OAuth library** | `github.com/ory/fosite` v0.49+ | Both reference servers already use it; PKCE + dynamic registration + refresh rotation supported out of the box. |
+| **OAuth library** | `authelia.com/provider/oauth2` v0.4+ | Actively maintained Fosite fork with PKCE, dynamic registration, refresh rotation, and `authelia.com/provider/jose` (no `go-jose/v3`). |
 | **JWS library** | `github.com/go-jose/go-jose/v3` | Both reference servers use it. |
 | **Database access** | `entgo.io/ent` v0.14+ | Both reference servers use it. Storage is behind an interface so non-Ent consumers can plug in, but the Ent adapter is the supported path. |
 | **HTTP framework** | None (stdlib `http.Handler`) | Each consumer mounts in its own framework. |

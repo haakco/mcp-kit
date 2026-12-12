@@ -9,10 +9,13 @@ import (
 	"sync"
 	"time"
 
+	"authelia.com/provider/jose"
+	"authelia.com/provider/oauth2"
+	"authelia.com/provider/oauth2/compose"
+	hoauth2 "authelia.com/provider/oauth2/handler/oauth2"
+	"authelia.com/provider/oauth2/token/jwt"
 	"github.com/haakco/mcp-kit/audit"
-	"github.com/ory/fosite"
-	"github.com/ory/fosite/compose"
-	"github.com/ory/fosite/token/jwt"
+	"github.com/haakco/mcp-kit/oauth/keys"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/haakco/mcp-kit/oauth/storage"
@@ -20,7 +23,7 @@ import (
 
 // Provider owns OAuth provider state and HTTP handlers.
 type Provider struct {
-	oauth         fosite.OAuth2Provider
+	oauth         oauth2.Provider
 	store         storage.Store
 	issuer        string
 	audience      string
@@ -33,38 +36,33 @@ type Provider struct {
 	replayCache   *refreshReplayCache
 }
 
-// New constructs an OAuth provider backed by Fosite.
+// New constructs an OAuth provider backed by authelia.com/provider/oauth2.
 func New(cfg Config) (*Provider, error) {
 	if err := cfg.applyDefaults(); err != nil {
 		return nil, err
 	}
 
-	keyGetter := func(ctx context.Context) (any, error) {
-		privateKey, _, err := cfg.KeyManager.GetActivePrivateKey(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("get active signing key: %w", err)
-		}
-		return privateKey, nil
+	oauthConfig := &oauth2.Config{
+		GlobalSecret:          cfg.Secret,
+		AccessTokenLifespan:   cfg.AccessTokenLifespan,
+		RefreshTokenLifespan:  cfg.RefreshTokenLifespan,
+		AuthorizeCodeLifespan: cfg.AuthorizeCodeLifespan,
+		IDTokenLifespan:       cfg.IDTokenLifespan,
+		Issuer:                cfg.Issuer,
+		MinParameterEntropy:   oauth2.MinParameterEntropy,
+		RefreshTokenScopes:    []string{},
 	}
-
-	fositeConfig := &fosite.Config{
-		GlobalSecret:                cfg.Secret,
-		AccessTokenLifespan:         cfg.AccessTokenLifespan,
-		RefreshTokenLifespan:        cfg.RefreshTokenLifespan,
-		AuthorizeCodeLifespan:       cfg.AuthorizeCodeLifespan,
-		IDTokenLifespan:             cfg.IDTokenLifespan,
-		IDTokenIssuer:               cfg.Issuer,
-		EnforcePKCEForPublicClients: true,
-		MinParameterEntropy:         fosite.MinParameterEntropy,
-		RefreshTokenScopes:          []string{},
+	jwtStrategy := &jwt.DefaultStrategy{
+		Config: oauthConfig,
+		Issuer: &keyManagerIssuer{manager: cfg.KeyManager},
 	}
 	strategy := &compose.CommonStrategy{
-		CoreStrategy:               compose.NewOAuth2HMACStrategy(fositeConfig),
-		OpenIDConnectTokenStrategy: compose.NewOpenIDConnectStrategy(keyGetter, fositeConfig),
-		Signer:                     &jwt.DefaultSigner{GetPrivateKey: keyGetter},
+		CoreStrategy:               hoauth2.NewHMACCoreStrategy(oauthConfig, "ory_%s_"),
+		OpenIDConnectTokenStrategy: compose.NewOpenIDConnectStrategy(nil, jwtStrategy, oauthConfig),
+		Strategy:                   jwtStrategy,
 	}
-	fositeProvider := compose.Compose(
-		fositeConfig,
+	oauthProvider := compose.Compose(
+		oauthConfig,
 		newOAuthStorage(cfg),
 		strategy,
 		compose.OAuth2AuthorizeExplicitFactory,
@@ -77,7 +75,7 @@ func New(cfg Config) (*Provider, error) {
 	)
 
 	return &Provider{
-		oauth:         fositeProvider,
+		oauth:         oauthProvider,
 		store:         cfg.Store,
 		issuer:        cfg.Issuer,
 		audience:      cfg.Audience,
@@ -91,9 +89,47 @@ func New(cfg Config) (*Provider, error) {
 	}, nil
 }
 
-// OAuth2Provider exposes the underlying Fosite provider for advanced consumers.
-func (p *Provider) OAuth2Provider() fosite.OAuth2Provider {
+// OAuth2Provider exposes the underlying OAuth2 provider for advanced consumers.
+func (p *Provider) OAuth2Provider() oauth2.Provider {
 	return p.oauth
+}
+
+type keyManagerIssuer struct {
+	manager *keys.Manager
+}
+
+func (i *keyManagerIssuer) GetIssuerJWK(ctx context.Context, kid, alg, use string) (*jose.JSONWebKey, error) {
+	if use != "" && use != keys.KeyUseSignature {
+		return nil, &jwt.JWKLookupError{Description: "unsupported key use"}
+	}
+	if alg != "" && alg != keys.SigningAlgorithm {
+		return nil, &jwt.JWKLookupError{Description: "unsupported signing algorithm"}
+	}
+	privateKey, activeKID, err := i.manager.GetActivePrivateKey(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get active signing key: %w", err)
+	}
+	if kid != "" && kid != activeKID {
+		return nil, &jwt.JWKLookupError{Description: "signing key not found"}
+	}
+	return &jose.JSONWebKey{
+		Key:       privateKey,
+		KeyID:     activeKID,
+		Algorithm: keys.SigningAlgorithm,
+		Use:       keys.KeyUseSignature,
+	}, nil
+}
+
+func (i *keyManagerIssuer) GetIssuerStrictJWK(ctx context.Context, kid, alg, use string) (*jose.JSONWebKey, error) {
+	return i.GetIssuerJWK(ctx, kid, alg, use)
+}
+
+func (*keyManagerIssuer) GetIssuerSigningAlgValues(context.Context) []string {
+	return []string{keys.SigningAlgorithm}
+}
+
+func (*keyManagerIssuer) GetIssuerDecryptionAlgValues(context.Context) []string {
+	return nil
 }
 
 // newOAuthStorage builds the Fosite storage adapter, attaching the Client ID

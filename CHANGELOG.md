@@ -4,6 +4,24 @@ All notable changes to `mcp-kit` are documented here.
 
 The module is pre-1.0. Breaking API changes are allowed between minor versions and must include migration notes.
 
+## v0.7.0 - 2026-12-12
+
+Migrated the OAuth 2.1 provider runtime from the stalled `github.com/ory/fosite` (`v0.49.0`) to `authelia.com/provider/oauth2` (`v0.4.7`), eliminating the transitive `github.com/go-jose/go-jose/v3` dependency and clearing all three `go-jose/v3` Dependabot alerts (`GHSA-mgcc-cww5-fp2q`, `GHSA-4w3g-jfj2-cw2q`, `GHSA-vvm8-gf78-28g4`). Existing `ory_at_`/`ory_rt_`/`ory_ac_` HMAC-SHA512/256 tokens remain valid via `NewHMACCoreStrategy(cfg, "ory_%s_")`.
+
+### Breaking changes
+
+- **OAuth2 provider types moved from `github.com/ory/fosite` to `authelia.com/provider/oauth2`:**
+  - `oauth.Provider.OAuth2Provider()` now returns `oauth2.Provider` (was `fosite.OAuth2Provider`).
+  - `oauth.TokenIntrospector.IntrospectToken`, `oauth.BearerConfig.SessionFactory`, `oauth.WithScopes`, `oauth.GetScopes`, `oauth.Provider.AddIssuerParameter`, `oauth/consent.ConsentPolicy.AllowsSkip`, `oauth/consent.Handler.CompleteApprove`, `oauth/consent.ClientNameFromRequester`, `oauth/consent.RedirectURLFromResponder`, and `oauth/consent.ArgumentsToStrings` now accept/return `authelia.com/provider/oauth2` types (`oauth2.TokenUse`, `oauth2.Session`, `oauth2.AccessRequester`, `oauth2.AuthorizeRequester`, `oauth2.AuthorizeResponder`, `oauth2.Arguments`, `oauth2.Client`).
+  - `oauth.NewSession` and `oauth.NewEmptySession` now return `*authelia.com/provider/oauth2/handler/openid.DefaultSession`.
+  - `oauth/storage.Storage` now implements `authelia.com/provider/oauth2` storage interfaces (including `UpdateRefreshTokenSession`, `SetPKCEChallengeUsed`, `SetOpenIDConnectNonceUsed`, and scoped `ClientAssertionJWTValid`/`SetClientAssertionJWT`).
+
+### Migration
+
+1. Replace `github.com/ory/fosite` imports with `authelia.com/provider/oauth2` (and subpackages `compose`, `handler/oauth2`, `handler/openid`, `handler/pkce`, `storage`, `token/jwt`).
+2. Update `TokenIntrospector` / `ConsentPolicy` / `BearerConfig.SessionFactory` / `WithScopes` callers to use `authelia.com/provider/oauth2` types.
+3. Update custom `oauth2.Client` implementations from `GetHashedSecret() []byte` to `GetClientSecret() oauth2.ClientSecret`, `GetClientSecretPlainText() ([]byte, bool, error)`, and `GetResource() oauth2.Arguments`.
+
 ## v0.6.0 - 2026-09-25
 
 MCP revision **2026-07-28** migration. The kit is now modern-only: it targets a single protocol revision, serves

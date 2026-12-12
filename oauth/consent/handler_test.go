@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/ory/fosite"
+	"authelia.com/provider/oauth2"
 
 	"github.com/haakco/mcp-kit/audit"
 	"github.com/haakco/mcp-kit/oauth"
@@ -489,7 +489,7 @@ func (e *recordingEmitter) hasAction(action string) bool {
 
 type skipPolicy struct{}
 
-func (skipPolicy) AllowsSkip(context.Context, fosite.Client, oauth.Subject, []string) bool {
+func (skipPolicy) AllowsSkip(context.Context, oauth2.Client, oauth.Subject, []string) bool {
 	return true
 }
 func (skipPolicy) ValidateScopes(context.Context, oauth.Subject, []string) error { return nil }

@@ -3,7 +3,7 @@ package consent
 import (
 	"context"
 
-	"github.com/ory/fosite"
+	"authelia.com/provider/oauth2"
 
 	"github.com/haakco/mcp-kit/oauth"
 )
@@ -11,7 +11,7 @@ import (
 // ConsentPolicy decides whether consent can be skipped and whether requested
 // scopes are grantable to the subject.
 type ConsentPolicy interface {
-	AllowsSkip(ctx context.Context, client fosite.Client, subject oauth.Subject, scopes []string) bool
+	AllowsSkip(ctx context.Context, client oauth2.Client, subject oauth.Subject, scopes []string) bool
 	ValidateScopes(ctx context.Context, subject oauth.Subject, scopes []string) error
 }
 
@@ -20,7 +20,7 @@ func AlwaysAsk() ConsentPolicy { return alwaysAskPolicy{} }
 
 type alwaysAskPolicy struct{}
 
-func (alwaysAskPolicy) AllowsSkip(context.Context, fosite.Client, oauth.Subject, []string) bool {
+func (alwaysAskPolicy) AllowsSkip(context.Context, oauth2.Client, oauth.Subject, []string) bool {
 	return false
 }
 

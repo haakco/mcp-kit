@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/ory/fosite"
+	"authelia.com/provider/oauth2"
 
 	"github.com/haakco/mcp-kit/oauth"
 )
@@ -55,12 +55,12 @@ func (h *Handler) handlePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cleanParams := oauthAuthorizeValues(r.PostForm)
-	requester, err := buildAuthorizeRequest(r.Context(), h.cfg.Provider, h.cfg.PublicURL, h.cfg.FormPath, cleanParams, r)
-	if err != nil {
+	if err := validateResourceIndicators(r, cleanParams, h.cfg.ResourceURL, h.cfg.Logger); err != nil {
 		WriteAuthorizeError(w, err)
 		return
 	}
-	if err := validateResourceIndicators(r, cleanParams, h.cfg.ResourceURL, h.cfg.Logger); err != nil {
+	requester, err := buildAuthorizeRequest(r.Context(), h.cfg.Provider, h.cfg.PublicURL, h.cfg.FormPath, cleanParams, r)
+	if err != nil {
 		WriteAuthorizeError(w, err)
 		return
 	}
@@ -73,13 +73,13 @@ func (h *Handler) handlePost(w http.ResponseWriter, r *http.Request) {
 	case "deny":
 		_, _ = h.cfg.ApprovalStore.Consume(r.Context(), r.PostForm.Get("approval_token"), cleanParams)
 		h.emitConsentEvent(r.Context(), r, ActionConsentDenied, requester, oauth.Subject{}, "denied", ResourcesFromValues(cleanParams))
-		h.cfg.Provider.OAuth2Provider().WriteAuthorizeError(r.Context(), w, requester, fosite.ErrAccessDenied)
+		h.cfg.Provider.OAuth2Provider().WriteAuthorizeError(r.Context(), w, requester, oauth2.ErrAccessDenied)
 	default:
 		h.renderLogin(w, cleanParams, "unknown authorization action")
 	}
 }
 
-func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request, requester fosite.AuthorizeRequester, cleanParams url.Values) {
+func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request, requester oauth2.AuthorizeRequester, cleanParams url.Values) {
 	username := r.PostForm.Get("username")
 	password := r.PostForm.Get("password")
 	if username == "" || password == "" {
@@ -93,7 +93,7 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request, requester 
 	}
 	requestedScopes := ArgumentsToStrings(requester.GetRequestedScopes())
 	if err := h.cfg.ConsentPolicy.ValidateScopes(r.Context(), subject, requestedScopes); err != nil {
-		h.cfg.Provider.OAuth2Provider().WriteAuthorizeError(r.Context(), w, requester, fosite.ErrAccessDenied.WithHint(err.Error()))
+		h.cfg.Provider.OAuth2Provider().WriteAuthorizeError(r.Context(), w, requester, oauth2.ErrAccessDenied.WithHint(err.Error()))
 		return
 	}
 	if h.cfg.ConsentPolicy.AllowsSkip(r.Context(), requester.GetClient(), subject, requestedScopes) {
@@ -107,13 +107,13 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request, requester 
 			return
 		}
 		if err != nil {
-			WriteAuthorizeError(w, fosite.ErrServerError.WithWrap(err))
+			WriteAuthorizeError(w, oauth2.ErrServerError.WithWrap(err))
 			return
 		}
 	}
 	token, err := h.cfg.ApprovalStore.Issue(r.Context(), subject, cleanParams)
 	if err != nil {
-		WriteAuthorizeError(w, fosite.ErrServerError.WithWrap(err))
+		WriteAuthorizeError(w, oauth2.ErrServerError.WithWrap(err))
 		return
 	}
 	withToken := cloneAndSet(cleanParams, "approval_token", token)
@@ -128,7 +128,7 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request, requester 
 	})
 }
 
-func (h *Handler) handleApprove(w http.ResponseWriter, r *http.Request, requester fosite.AuthorizeRequester, cleanParams url.Values) {
+func (h *Handler) handleApprove(w http.ResponseWriter, r *http.Request, requester oauth2.AuthorizeRequester, cleanParams url.Values) {
 	subject, err := h.cfg.ApprovalStore.Consume(r.Context(), r.PostForm.Get("approval_token"), cleanParams)
 	if err != nil {
 		h.renderLogin(w, cleanParams, "approval expired; sign in again")
@@ -150,14 +150,14 @@ func (h *Handler) handleApprove(w http.ResponseWriter, r *http.Request, requeste
 // AllowsSkip. The normal click-through "Approve" flow does NOT call this —
 // the handler's POST path consumes the approval token and routes through
 // the internal completion automatically.
-func (h *Handler) CompleteApprove(w http.ResponseWriter, r *http.Request, requester fosite.AuthorizeRequester, cleanParams url.Values, subject oauth.Subject) {
+func (h *Handler) CompleteApprove(w http.ResponseWriter, r *http.Request, requester oauth2.AuthorizeRequester, cleanParams url.Values, subject oauth.Subject) {
 	h.completeApprove(w, r, requester, cleanParams, subject)
 }
 
-func (h *Handler) completeApprove(w http.ResponseWriter, r *http.Request, requester fosite.AuthorizeRequester, cleanParams url.Values, subject oauth.Subject) {
+func (h *Handler) completeApprove(w http.ResponseWriter, r *http.Request, requester oauth2.AuthorizeRequester, cleanParams url.Values, subject oauth.Subject) {
 	requestedScopes := ArgumentsToStrings(requester.GetRequestedScopes())
 	if err := h.cfg.ConsentPolicy.ValidateScopes(r.Context(), subject, requestedScopes); err != nil {
-		h.cfg.Provider.OAuth2Provider().WriteAuthorizeError(r.Context(), w, requester, fosite.ErrAccessDenied.WithHint(err.Error()))
+		h.cfg.Provider.OAuth2Provider().WriteAuthorizeError(r.Context(), w, requester, oauth2.ErrAccessDenied.WithHint(err.Error()))
 		return
 	}
 	for _, scope := range requestedScopes {
@@ -165,7 +165,7 @@ func (h *Handler) completeApprove(w http.ResponseWriter, r *http.Request, reques
 	}
 	resource, err := h.cfg.ResourceURL(r)
 	if err != nil {
-		h.cfg.Provider.OAuth2Provider().WriteAuthorizeError(r.Context(), w, requester, fosite.ErrInvalidRequest.WithHint("invalid mcp host"))
+		h.cfg.Provider.OAuth2Provider().WriteAuthorizeError(r.Context(), w, requester, oauth2.ErrInvalidRequest.WithHint("invalid mcp host"))
 		return
 	}
 	requester.GrantAudience(resource)

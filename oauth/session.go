@@ -3,9 +3,9 @@ package oauth
 import (
 	"time"
 
-	"github.com/ory/fosite"
-	"github.com/ory/fosite/handler/openid"
-	"github.com/ory/fosite/token/jwt"
+	"authelia.com/provider/oauth2"
+	"authelia.com/provider/oauth2/handler/openid"
+	"authelia.com/provider/oauth2/token/jwt"
 )
 
 // Subject is the authenticated resource owner authorizing an OAuth client.
@@ -30,14 +30,14 @@ func NewSession(subject Subject) *openid.DefaultSession {
 
 	return &openid.DefaultSession{
 		Claims: &jwt.IDTokenClaims{
-			Subject:     subject.ID,
-			RequestedAt: time.Now().UTC(),
-			Extra:       extra,
+			Subject: subject.ID,
+			Extra:   extra,
 		},
-		Headers:   &jwt.Headers{},
-		Subject:   subject.ID,
-		Username:  subject.Email,
-		ExpiresAt: map[fosite.TokenType]time.Time{},
+		Headers:     &jwt.Headers{},
+		Subject:     subject.ID,
+		Username:    subject.Email,
+		RequestedAt: time.Now().UTC(),
+		ExpiresAt:   map[oauth2.TokenType]time.Time{},
 	}
 }
 

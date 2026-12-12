@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/ory/fosite"
+	"authelia.com/provider/oauth2"
 )
 
 func validateResourceIndicators(r *http.Request, params url.Values, resourceURL ResourceURLFunc, logger *slog.Logger) error {
@@ -15,7 +15,7 @@ func validateResourceIndicators(r *http.Request, params url.Values, resourceURL 
 	}
 	expected, err := resourceURL(r)
 	if err != nil {
-		return fosite.ErrInvalidRequest.WithHint("invalid mcp host")
+		return oauth2.ErrInvalidRequest.WithHint("invalid mcp host")
 	}
 	if len(resources) != 1 || resources[0] != expected {
 		logger.Warn("consent: authorize rejected: resource indicator mismatch",
@@ -23,7 +23,7 @@ func validateResourceIndicators(r *http.Request, params url.Values, resourceURL 
 			"provided_resources", resources,
 			"expected_resource", expected,
 		)
-		return fosite.ErrInvalidRequest.WithHint("authorization request must target the current MCP resource")
+		return oauth2.ErrInvalidRequest.WithHint("authorization request must target the current MCP resource")
 	}
 	return nil
 }

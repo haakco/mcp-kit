@@ -6,30 +6,30 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ory/fosite"
-	"github.com/ory/fosite/handler/oauth2"
-	oidcsession "github.com/ory/fosite/handler/openid"
-	"github.com/ory/fosite/handler/pkce"
-	fositestorage "github.com/ory/fosite/storage"
+	"authelia.com/provider/oauth2"
+	hoauth2 "authelia.com/provider/oauth2/handler/oauth2"
+	oidcsession "authelia.com/provider/oauth2/handler/openid"
+	"authelia.com/provider/oauth2/handler/pkce"
+	oauthstorage "authelia.com/provider/oauth2/storage"
 
 	"github.com/haakco/mcp-kit/oauth/storage"
 )
 
 func TestStorageInterfaceCompliance(t *testing.T) {
-	var _ fosite.Storage = storage.New(storage.NewMemoryStore())
-	var _ oauth2.CoreStorage = storage.New(storage.NewMemoryStore())
-	var _ pkce.PKCERequestStorage = storage.New(storage.NewMemoryStore())
+	var _ oauth2.Storage = storage.New(storage.NewMemoryStore())
+	var _ hoauth2.CoreStorage = storage.New(storage.NewMemoryStore())
+	var _ pkce.Storage = storage.New(storage.NewMemoryStore())
 	var _ oidcsession.OpenIDConnectRequestStorage = storage.New(storage.NewMemoryStore())
-	var _ fositestorage.Transactional = storage.New(storage.NewMemoryStore())
+	var _ oauthstorage.Transactional = storage.New(storage.NewMemoryStore())
 }
 
 func TestStorageClientAssertionJWTFailsClosed(t *testing.T) {
 	store := storage.New(storage.NewMemoryStore())
 
-	if err := store.ClientAssertionJWTValid(t.Context(), "jti"); !errors.Is(err, fosite.ErrJTIKnown) {
+	if err := store.ClientAssertionJWTValid(t.Context(), "client-id", "jti"); !errors.Is(err, oauth2.ErrJTIKnown) {
 		t.Fatalf("ClientAssertionJWTValid() error = %v, want ErrJTIKnown", err)
 	}
-	if err := store.SetClientAssertionJWT(t.Context(), "jti", time.Now()); !errors.Is(err, fosite.ErrInvalidClient) {
+	if err := store.SetClientAssertionJWT(t.Context(), "client-id", "jti", time.Now()); !errors.Is(err, oauth2.ErrInvalidClient) {
 		t.Fatalf("SetClientAssertionJWT() error = %v, want ErrInvalidClient", err)
 	}
 }
@@ -73,7 +73,7 @@ func TestStorageAuthCodeRoundtrip(t *testing.T) {
 	if err := store.InvalidateAuthorizeCodeSession(t.Context(), "auth-code"); err != nil {
 		t.Fatalf("InvalidateAuthorizeCodeSession() error = %v", err)
 	}
-	if _, err := store.GetAuthorizeCodeSession(t.Context(), "auth-code", &oidcsession.DefaultSession{}); !errors.Is(err, fosite.ErrInvalidatedAuthorizeCode) {
+	if _, err := store.GetAuthorizeCodeSession(t.Context(), "auth-code", &oidcsession.DefaultSession{}); !errors.Is(err, oauth2.ErrInvalidatedAuthorizeCode) {
 		t.Fatalf("GetAuthorizeCodeSession() after invalidate error = %v, want ErrInvalidatedAuthorizeCode", err)
 	}
 }
@@ -96,7 +96,7 @@ func TestStorageAccessTokenRoundtrip(t *testing.T) {
 	if err := store.DeleteAccessTokenSession(t.Context(), "access-signature"); err != nil {
 		t.Fatalf("DeleteAccessTokenSession() error = %v", err)
 	}
-	if _, err := store.GetAccessTokenSession(t.Context(), "access-signature", &oidcsession.DefaultSession{}); !errors.Is(err, fosite.ErrNotFound) {
+	if _, err := store.GetAccessTokenSession(t.Context(), "access-signature", &oidcsession.DefaultSession{}); !errors.Is(err, oauth2.ErrNotFound) {
 		t.Fatalf("GetAccessTokenSession() after delete error = %v, want ErrNotFound", err)
 	}
 }
@@ -116,10 +116,10 @@ func TestStorageRefreshTokenRotation(t *testing.T) {
 		t.Fatalf("RotateRefreshToken() error = %v", err)
 	}
 
-	if _, err := store.GetAccessTokenSession(t.Context(), "access-old", &oidcsession.DefaultSession{}); !errors.Is(err, fosite.ErrNotFound) {
+	if _, err := store.GetAccessTokenSession(t.Context(), "access-old", &oidcsession.DefaultSession{}); !errors.Is(err, oauth2.ErrNotFound) {
 		t.Fatalf("old access token error = %v, want ErrNotFound", err)
 	}
-	if _, err := store.GetRefreshTokenSession(t.Context(), "refresh-old", &oidcsession.DefaultSession{}); !errors.Is(err, fosite.ErrNotFound) {
+	if _, err := store.GetRefreshTokenSession(t.Context(), "refresh-old", &oidcsession.DefaultSession{}); !errors.Is(err, oauth2.ErrNotFound) {
 		t.Fatalf("old refresh token error = %v, want ErrNotFound", err)
 	}
 
@@ -180,7 +180,7 @@ func newTestMemoryStore(t *testing.T) *storage.MemoryStore {
 	return memory
 }
 
-func newRequester(id string, subject string, scopes ...string) fosite.Requester {
+func newRequester(id string, subject string, scopes ...string) oauth2.Requester {
 	return newRequesterWithExpiries(
 		id,
 		subject,
@@ -196,26 +196,26 @@ func newRequesterWithExpiries(
 	accessExpiry time.Time,
 	refreshExpiry time.Time,
 	scopes ...string,
-) fosite.Requester {
-	expiresAt := map[fosite.TokenType]time.Time{
-		fosite.AccessToken: accessExpiry,
+) oauth2.Requester {
+	expiresAt := map[oauth2.TokenType]time.Time{
+		oauth2.AccessToken: accessExpiry,
 	}
 	if !refreshExpiry.IsZero() {
-		expiresAt[fosite.RefreshToken] = refreshExpiry
+		expiresAt[oauth2.RefreshToken] = refreshExpiry
 	}
 	session := &oidcsession.DefaultSession{
 		Subject:   subject,
 		Username:  "roundtrip@example.com",
 		ExpiresAt: expiresAt,
 	}
-	return &fosite.Request{
+	return &oauth2.Request{
 		ID:                id,
 		Client:            &testClient{id: "client-id"},
 		Session:           session,
-		RequestedScope:    fosite.Arguments(scopes),
-		GrantedScope:      fosite.Arguments(scopes),
-		RequestedAudience: fosite.Arguments{"skills-api"},
-		GrantedAudience:   fosite.Arguments{"skills-api"},
+		RequestedScope:    oauth2.Arguments(scopes),
+		GrantedScope:      oauth2.Arguments(scopes),
+		RequestedAudience: oauth2.Arguments{"skills-api"},
+		GrantedAudience:   oauth2.Arguments{"skills-api"},
 		Form: url.Values{
 			"code_challenge":        {"roundtrip-challenge"},
 			"code_challenge_method": {"S256"},
@@ -235,7 +235,7 @@ func assertSessionExpiry(t *testing.T, row storage.Session, want time.Time) {
 	}
 }
 
-func assertRequesterRoundtrip(t *testing.T, loaded fosite.Requester, session *oidcsession.DefaultSession, expected fosite.Requester) {
+func assertRequesterRoundtrip(t *testing.T, loaded oauth2.Requester, session *oidcsession.DefaultSession, expected oauth2.Requester) {
 	t.Helper()
 
 	if loaded.GetID() != expected.GetID() {
@@ -265,15 +265,19 @@ type testClient struct {
 	id string
 }
 
-func (c *testClient) GetID() string             { return c.id }
-func (c *testClient) GetHashedSecret() []byte   { return nil }
+func (c *testClient) GetID() string                       { return c.id }
+func (c *testClient) GetClientSecret() oauth2.ClientSecret { return nil }
+func (c *testClient) GetClientSecretPlainText() ([]byte, bool, error) {
+	return nil, false, nil
+}
 func (c *testClient) GetRedirectURIs() []string { return []string{"http://127.0.0.1/callback"} }
-func (c *testClient) GetGrantTypes() fosite.Arguments {
-	return fosite.Arguments{"authorization_code", "refresh_token"}
+func (c *testClient) GetGrantTypes() oauth2.Arguments {
+	return oauth2.Arguments{"authorization_code", "refresh_token"}
 }
-func (c *testClient) GetResponseTypes() fosite.Arguments { return fosite.Arguments{"code"} }
-func (c *testClient) GetScopes() fosite.Arguments {
-	return fosite.Arguments{"openid", "skills.read", "skills.write"}
+func (c *testClient) GetResponseTypes() oauth2.Arguments { return oauth2.Arguments{"code"} }
+func (c *testClient) GetScopes() oauth2.Arguments {
+	return oauth2.Arguments{"openid", "skills.read", "skills.write"}
 }
-func (c *testClient) GetAudience() fosite.Arguments { return fosite.Arguments{"skills-api"} }
+func (c *testClient) GetAudience() oauth2.Arguments { return oauth2.Arguments{"skills-api"} }
+func (c *testClient) GetResource() oauth2.Arguments { return oauth2.Arguments{"skills-api"} }
 func (c *testClient) IsPublic() bool                { return true }

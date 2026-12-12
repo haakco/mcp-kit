@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"authelia.com/provider/oauth2"
 	"github.com/haakco/mcp-kit/audit"
-	"github.com/ory/fosite"
 )
 
 const maxTokenFormBytes = 1 << 20
@@ -23,8 +23,11 @@ const maxTokenFormBytes = 1 << 20
 // malicious or misconfigured authorization server could hand a code to a
 // client expecting a different one. Both of the kit's authorize handlers call
 // this before writing the response.
-func (p *Provider) AddIssuerParameter(response fosite.AuthorizeResponder) {
+func (p *Provider) AddIssuerParameter(response oauth2.AuthorizeResponder) {
 	if p.issuer == "" {
+		return
+	}
+	if response.GetParameters().Get("iss") != "" {
 		return
 	}
 	response.AddParameter("iss", p.issuer)
@@ -251,7 +254,7 @@ func (p *Provider) emitTokenAudit(
 	ctx context.Context,
 	entityType string,
 	action string,
-	requester fosite.AccessRequester,
+	requester oauth2.AccessRequester,
 	grantType string,
 	clientID string,
 	err error,
@@ -289,7 +292,7 @@ func (p *Provider) emitTokenAudit(
 }
 
 func oauthErrorCode(err error) string {
-	var oauthErr *fosite.RFC6749Error
+	var oauthErr *oauth2.RFC6749Error
 	if errors.As(err, &oauthErr) && oauthErr.ErrorField != "" {
 		return oauthErr.ErrorField
 	}
@@ -364,12 +367,12 @@ func (p *Provider) RegisterRoutes(mux *http.ServeMux, prefix string, resolve Sub
 }
 
 func (p *Provider) grantDefaultAudience(requester interface {
-	GetRequestedAudience() fosite.Arguments
-	SetRequestedAudience(fosite.Arguments)
+	GetRequestedAudience() oauth2.Arguments
+	SetRequestedAudience(oauth2.Arguments)
 	GrantAudience(string)
 }) {
 	if len(requester.GetRequestedAudience()) == 0 && p.audience != "" {
-		requester.SetRequestedAudience(fosite.Arguments{p.audience})
+		requester.SetRequestedAudience(oauth2.Arguments{p.audience})
 	}
 	for _, audience := range requester.GetRequestedAudience() {
 		requester.GrantAudience(audience)
@@ -377,7 +380,7 @@ func (p *Provider) grantDefaultAudience(requester interface {
 }
 
 func grantSubjectScopes(requester interface {
-	GetRequestedScopes() fosite.Arguments
+	GetRequestedScopes() oauth2.Arguments
 	GrantScope(string)
 }, granted []string) {
 	allowed := map[string]struct{}{}

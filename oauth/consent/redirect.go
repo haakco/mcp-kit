@@ -4,11 +4,11 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/ory/fosite"
+	"authelia.com/provider/oauth2"
 )
 
 // ClientNameFromRequester returns the client's display name.
-func ClientNameFromRequester(req fosite.AuthorizeRequester) string {
+func ClientNameFromRequester(req oauth2.AuthorizeRequester) string {
 	if req == nil || req.GetClient() == nil {
 		return "your MCP client"
 	}
@@ -25,7 +25,7 @@ func ClientNameFromRequester(req fosite.AuthorizeRequester) string {
 }
 
 // RedirectURLFromResponder builds the client redirect URL with OAuth response params.
-func RedirectURLFromResponder(req fosite.AuthorizeRequester, resp fosite.AuthorizeResponder) string {
+func RedirectURLFromResponder(req oauth2.AuthorizeRequester, resp oauth2.AuthorizeResponder) string {
 	redirectURI := req.GetRedirectURI()
 	if redirectURI == nil {
 		return ""
@@ -63,7 +63,7 @@ func ResourcesFromValues(values url.Values) []string {
 }
 
 // ArgumentsToStrings copies fosite arguments to a string slice.
-func ArgumentsToStrings(args fosite.Arguments) []string {
+func ArgumentsToStrings(args oauth2.Arguments) []string {
 	if len(args) == 0 {
 		return nil
 	}

@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/ory/fosite"
+	"authelia.com/provider/oauth2"
 
 	"github.com/haakco/mcp-kit/audit"
 	"github.com/haakco/mcp-kit/oauth"
@@ -20,7 +20,7 @@ const (
 	ActionConsentDenied = "oauth.consent.denied"
 )
 
-func (h *Handler) emitConsentEvent(ctx context.Context, r *http.Request, action string, requester fosite.AuthorizeRequester, subject oauth.Subject, decision string, resources []string) {
+func (h *Handler) emitConsentEvent(ctx context.Context, r *http.Request, action string, requester oauth2.AuthorizeRequester, subject oauth.Subject, decision string, resources []string) {
 	clientID := ""
 	clientName := ""
 	if requester != nil && requester.GetClient() != nil {

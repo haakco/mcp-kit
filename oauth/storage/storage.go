@@ -1,8 +1,10 @@
-// Package storage adapts consumer persistence to Fosite's OAuth storage interfaces.
+// Package storage adapts consumer persistence to authelia.com/provider/oauth2 storage interfaces.
 package storage
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ory/fosite"
-	"github.com/ory/fosite/handler/oauth2"
-	"github.com/ory/fosite/handler/openid"
-	"github.com/ory/fosite/handler/pkce"
-	fositestorage "github.com/ory/fosite/storage"
+	"authelia.com/provider/oauth2"
+	hoauth2 "authelia.com/provider/oauth2/handler/oauth2"
+	"authelia.com/provider/oauth2/handler/openid"
+	"authelia.com/provider/oauth2/handler/pkce"
+	oauthstorage "authelia.com/provider/oauth2/storage"
 )
 
 const (
@@ -23,14 +25,16 @@ const (
 	SessionTypeRefreshToken      = "refresh_token"
 	SessionTypePKCE              = "pkce"
 	SessionTypeOIDC              = "oidc"
+	SessionTypePKCEChallengeUsed = "pkce_challenge_used"
+	SessionTypeOIDCNonceUsed     = "oidc_nonce_used"
 )
 
 var (
-	_ fosite.Storage                     = (*Storage)(nil)
-	_ oauth2.CoreStorage                 = (*Storage)(nil)
-	_ pkce.PKCERequestStorage            = (*Storage)(nil)
+	_ oauth2.Storage                     = (*Storage)(nil)
+	_ hoauth2.CoreStorage                = (*Storage)(nil)
+	_ pkce.Storage                       = (*Storage)(nil)
 	_ openid.OpenIDConnectRequestStorage = (*Storage)(nil)
-	_ fositestorage.Transactional        = (*Storage)(nil)
+	_ oauthstorage.Transactional         = (*Storage)(nil)
 )
 
 // ErrNotFound indicates the requested client or session row does not exist.
@@ -119,7 +123,7 @@ func (s *Storage) WithClientMetadataResolver(resolver ClientMetadataResolver) *S
 }
 
 // GetClient loads an OAuth client by client_id.
-func (s *Storage) GetClient(ctx context.Context, id string) (fosite.Client, error) {
+func (s *Storage) GetClient(ctx context.Context, id string) (oauth2.Client, error) {
 	client, err := s.store.GetClient(ctx, id)
 	if err == nil {
 		return clientWrapper{client: client}, nil
@@ -128,7 +132,7 @@ func (s *Storage) GetClient(ctx context.Context, id string) (fosite.Client, erro
 		return nil, fmt.Errorf("query client: %w", err)
 	}
 	if s.clientMetadataResolver == nil {
-		return nil, fosite.ErrNotFound
+		return nil, oauth2.ErrNotFound
 	}
 
 	resolved, resolveErr := s.clientMetadataResolver.ResolveClient(ctx, id)
@@ -136,25 +140,41 @@ func (s *Storage) GetClient(ctx context.Context, id string) (fosite.Client, erro
 	case resolveErr == nil:
 		return clientWrapper{client: resolved}, nil
 	case errors.Is(resolveErr, ErrNotAClientMetadataURL):
-		return nil, fosite.ErrNotFound
+		return nil, oauth2.ErrNotFound
 	default:
 		// The ID was a metadata URL but could not be resolved. Report an invalid
 		// client rather than a server error, and keep the cause out of the
 		// response body.
-		return nil, fosite.ErrInvalidClient.WithHint("client ID metadata document could not be resolved")
+		return nil, oauth2.ErrInvalidClient.WithHint("client ID metadata document could not be resolved")
 	}
 }
 
 // ClientAssertionJWTValid fails closed because JWT client authentication is
 // not supported by the kit yet. Returning success here would disable JTI
 // replay protection if private_key_jwt were enabled later.
-func (*Storage) ClientAssertionJWTValid(context.Context, string) error {
-	return fosite.ErrJTIKnown
+func (*Storage) ClientAssertionJWTValid(context.Context, string, string) error {
+	return oauth2.ErrJTIKnown
 }
 
 // SetClientAssertionJWT fails closed because JWT client authentication is not supported yet.
-func (*Storage) SetClientAssertionJWT(context.Context, string, time.Time) error {
-	return fosite.ErrInvalidClient
+func (*Storage) SetClientAssertionJWT(context.Context, string, string, time.Time) error {
+	return oauth2.ErrInvalidClient
+}
+
+// CreateClient returns ErrNotFound because dynamic client registration is handled
+// through the kit's dedicated registration handler and Store.SaveClient.
+func (*Storage) CreateClient(context.Context, oauth2.Client) error {
+	return oauth2.ErrNotFound
+}
+
+// UpdateClient returns ErrNotFound because RFC 7592 client management is not handled here.
+func (*Storage) UpdateClient(context.Context, string, oauth2.Client) error {
+	return oauth2.ErrNotFound
+}
+
+// DeleteClient returns ErrNotFound because RFC 7592 client management is not handled here.
+func (*Storage) DeleteClient(context.Context, string) error {
+	return oauth2.ErrNotFound
 }
 
 // BeginTX starts a transaction when the underlying store supports it.
@@ -181,11 +201,11 @@ func (s *Storage) Rollback(ctx context.Context) error {
 	return nil
 }
 
-func (s *Storage) CreateAuthorizeCodeSession(ctx context.Context, code string, request fosite.Requester) error {
+func (s *Storage) CreateAuthorizeCodeSession(ctx context.Context, code string, request oauth2.Requester) error {
 	return s.createSession(ctx, SessionTypeAuthorizationCode, code, request)
 }
 
-func (s *Storage) GetAuthorizeCodeSession(ctx context.Context, code string, session fosite.Session) (fosite.Requester, error) {
+func (s *Storage) GetAuthorizeCodeSession(ctx context.Context, code string, session oauth2.Session) (oauth2.Requester, error) {
 	return s.getSession(ctx, SessionTypeAuthorizationCode, code, session)
 }
 
@@ -196,11 +216,11 @@ func (s *Storage) InvalidateAuthorizeCodeSession(ctx context.Context, code strin
 	return nil
 }
 
-func (s *Storage) CreateAccessTokenSession(ctx context.Context, signature string, request fosite.Requester) error {
+func (s *Storage) CreateAccessTokenSession(ctx context.Context, signature string, request oauth2.Requester) error {
 	return s.createSession(ctx, SessionTypeAccessToken, signature, request)
 }
 
-func (s *Storage) GetAccessTokenSession(ctx context.Context, signature string, session fosite.Session) (fosite.Requester, error) {
+func (s *Storage) GetAccessTokenSession(ctx context.Context, signature string, session oauth2.Session) (oauth2.Requester, error) {
 	return s.getSession(ctx, SessionTypeAccessToken, signature, session)
 }
 
@@ -208,11 +228,11 @@ func (s *Storage) DeleteAccessTokenSession(ctx context.Context, signature string
 	return s.deleteSession(ctx, SessionTypeAccessToken, signature)
 }
 
-func (s *Storage) CreateRefreshTokenSession(ctx context.Context, signature string, _ string, request fosite.Requester) error {
+func (s *Storage) CreateRefreshTokenSession(ctx context.Context, signature string, _ string, request oauth2.Requester) error {
 	return s.createSession(ctx, SessionTypeRefreshToken, signature, request)
 }
 
-func (s *Storage) GetRefreshTokenSession(ctx context.Context, signature string, session fosite.Session) (fosite.Requester, error) {
+func (s *Storage) GetRefreshTokenSession(ctx context.Context, signature string, session oauth2.Session) (oauth2.Requester, error) {
 	return s.getSession(ctx, SessionTypeRefreshToken, signature, session)
 }
 
@@ -220,8 +240,30 @@ func (s *Storage) DeleteRefreshTokenSession(ctx context.Context, signature strin
 	return s.deleteSession(ctx, SessionTypeRefreshToken, signature)
 }
 
+func (s *Storage) UpdateRefreshTokenSession(ctx context.Context, signature string, request oauth2.Requester) error {
+	if _, err := s.store.GetSession(ctx, SessionTypeRefreshToken, signature); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return oauth2.ErrNotFound
+		}
+		return fmt.Errorf("query refresh token for update: %w", err)
+	}
+	return s.createSession(ctx, SessionTypeRefreshToken, signature, request)
+}
+
 // RotateRefreshToken invalidates prior access and refresh tokens for requestID.
-func (s *Storage) RotateRefreshToken(ctx context.Context, requestID string, _ string) error {
+func (s *Storage) RotateRefreshToken(ctx context.Context, requestID string, signature string) error {
+	if signature != "" {
+		row, err := s.store.GetSession(ctx, SessionTypeRefreshToken, signature)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return oauth2.ErrNotFound
+			}
+			return fmt.Errorf("rotate: query refresh token: %w", err)
+		}
+		if !row.Active {
+			return oauth2.ErrInactiveToken
+		}
+	}
 	if err := s.store.DeleteSessionsByRequestID(ctx, SessionTypeAccessToken, requestID); err != nil {
 		return fmt.Errorf("rotate: delete access tokens: %w", err)
 	}
@@ -243,11 +285,11 @@ func (s *Storage) RevokeRefreshTokenMaybeGracePeriod(ctx context.Context, reques
 	return s.RevokeRefreshToken(ctx, requestID)
 }
 
-func (s *Storage) CreatePKCERequestSession(ctx context.Context, signature string, requester fosite.Requester) error {
+func (s *Storage) CreatePKCERequestSession(ctx context.Context, signature string, requester oauth2.Requester) error {
 	return s.createSession(ctx, SessionTypePKCE, signature, requester)
 }
 
-func (s *Storage) GetPKCERequestSession(ctx context.Context, signature string, session fosite.Session) (fosite.Requester, error) {
+func (s *Storage) GetPKCERequestSession(ctx context.Context, signature string, session oauth2.Session) (oauth2.Requester, error) {
 	return s.getSession(ctx, SessionTypePKCE, signature, session)
 }
 
@@ -255,13 +297,17 @@ func (s *Storage) DeletePKCERequestSession(ctx context.Context, signature string
 	return s.deleteSession(ctx, SessionTypePKCE, signature)
 }
 
-func (s *Storage) CreateOpenIDConnectSession(ctx context.Context, authorizeCode string, requester fosite.Requester) error {
+func (s *Storage) SetPKCEChallengeUsed(ctx context.Context, clientID, challenge string, expiresAt time.Time) error {
+	return s.markOneTimeValueUsed(ctx, SessionTypePKCEChallengeUsed, clientID, challenge, expiresAt, oauth2.ErrPKCEChallengeReused)
+}
+
+func (s *Storage) CreateOpenIDConnectSession(ctx context.Context, authorizeCode string, requester oauth2.Requester) error {
 	return s.createSession(ctx, SessionTypeOIDC, authorizeCode, requester)
 }
 
 func (s *Storage) GetOpenIDConnectSession(
-	ctx context.Context, authorizeCode string, requester fosite.Requester,
-) (fosite.Requester, error) {
+	ctx context.Context, authorizeCode string, requester oauth2.Requester,
+) (oauth2.Requester, error) {
 	return s.getSession(ctx, SessionTypeOIDC, authorizeCode, requester.GetSession())
 }
 
@@ -269,7 +315,41 @@ func (s *Storage) DeleteOpenIDConnectSession(ctx context.Context, authorizeCode 
 	return s.deleteSession(ctx, SessionTypeOIDC, authorizeCode)
 }
 
-func (s *Storage) createSession(ctx context.Context, sessionType string, signature string, requester fosite.Requester) error {
+func (s *Storage) SetOpenIDConnectNonceUsed(ctx context.Context, clientID, nonce string, expiresAt time.Time) error {
+	return s.markOneTimeValueUsed(ctx, SessionTypeOIDCNonceUsed, clientID, nonce, expiresAt, oauth2.ErrOpenIDConnectNonceReused)
+}
+
+func (s *Storage) markOneTimeValueUsed(
+	ctx context.Context,
+	sessionType string,
+	clientID string,
+	value string,
+	expiresAt time.Time,
+	reusedErr error,
+) error {
+	sum := sha256.Sum256([]byte(clientID + "\x00" + value))
+	sig := hex.EncodeToString(sum[:])
+
+	existing, err := s.store.GetSession(ctx, sessionType, sig)
+	if err == nil {
+		if existing.ExpiresAt == nil || existing.ExpiresAt.After(time.Now().UTC()) {
+			return reusedErr
+		}
+	} else if !errors.Is(err, ErrNotFound) {
+		return fmt.Errorf("query %s: %w", sessionType, err)
+	}
+
+	exp := expiresAt.UTC()
+	return s.store.SaveSession(ctx, Session{
+		Type:      sessionType,
+		Signature: sig,
+		ClientID:  clientID,
+		Active:    true,
+		ExpiresAt: &exp,
+	})
+}
+
+func (s *Storage) createSession(ctx context.Context, sessionType string, signature string, requester oauth2.Requester) error {
 	data, err := marshalRequestData(requester)
 	if err != nil {
 		return fmt.Errorf("marshal session: %w", err)
@@ -290,7 +370,7 @@ func (s *Storage) createSession(ctx context.Context, sessionType string, signatu
 	return s.store.SaveSession(ctx, session)
 }
 
-func sessionExpiresAt(sessionType string, session fosite.Session) time.Time {
+func sessionExpiresAt(sessionType string, session oauth2.Session) time.Time {
 	if session == nil {
 		return time.Time{}
 	}
@@ -298,25 +378,25 @@ func sessionExpiresAt(sessionType string, session fosite.Session) time.Time {
 	if !expiresAt.IsZero() {
 		return expiresAt
 	}
-	return session.GetExpiresAt(fosite.AccessToken)
+	return session.GetExpiresAt(oauth2.AccessToken)
 }
 
-func sessionTokenType(sessionType string) fosite.TokenType {
+func sessionTokenType(sessionType string) oauth2.TokenType {
 	switch sessionType {
 	case SessionTypeAuthorizationCode, SessionTypePKCE, SessionTypeOIDC:
-		return fosite.AuthorizeCode
+		return oauth2.AuthorizeCode
 	case SessionTypeRefreshToken:
-		return fosite.RefreshToken
+		return oauth2.RefreshToken
 	default:
-		return fosite.AccessToken
+		return oauth2.AccessToken
 	}
 }
 
-func (s *Storage) getSession(ctx context.Context, sessionType string, signature string, session fosite.Session) (fosite.Requester, error) {
+func (s *Storage) getSession(ctx context.Context, sessionType string, signature string, session oauth2.Session) (oauth2.Requester, error) {
 	row, err := s.store.GetSession(ctx, sessionType, signature)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return nil, fosite.ErrNotFound
+			return nil, oauth2.ErrNotFound
 		}
 		return nil, fmt.Errorf("query session: %w", err)
 	}
@@ -328,9 +408,9 @@ func (s *Storage) getSession(ctx context.Context, sessionType string, signature 
 
 	if !row.Active {
 		if sessionType == SessionTypeAuthorizationCode {
-			return requester, fosite.ErrInvalidatedAuthorizeCode
+			return requester, oauth2.ErrInvalidatedAuthorizeCode
 		}
-		return nil, fosite.ErrNotFound
+		return nil, oauth2.ErrNotFound
 	}
 	return requester, nil
 }
@@ -342,7 +422,7 @@ func (s *Storage) deleteSession(ctx context.Context, sessionType string, signatu
 	return nil
 }
 
-func (s *Storage) rowToRequester(ctx context.Context, row Session, session fosite.Session) (*fosite.Request, error) {
+func (s *Storage) rowToRequester(ctx context.Context, row Session, session oauth2.Session) (*oauth2.Request, error) {
 	stored, err := unmarshalStoredRequestData(row.Data)
 	if err != nil {
 		return nil, err
@@ -362,28 +442,28 @@ func (s *Storage) rowToRequester(ctx context.Context, row Session, session fosit
 		return nil, fmt.Errorf("lookup client for session: %w", err)
 	}
 
-	grantedScopes := fosite.Arguments(row.Scopes)
+	grantedScopes := oauth2.Arguments(row.Scopes)
 	if len(stored.GrantedScopes) > 0 {
-		grantedScopes = append(fosite.Arguments{}, stored.GrantedScopes...)
+		grantedScopes = append(oauth2.Arguments{}, stored.GrantedScopes...)
 	}
-	requestedScopes := append(fosite.Arguments{}, grantedScopes...)
+	requestedScopes := append(oauth2.Arguments{}, grantedScopes...)
 	if len(stored.RequestedScopes) > 0 {
-		requestedScopes = append(fosite.Arguments{}, stored.RequestedScopes...)
+		requestedScopes = append(oauth2.Arguments{}, stored.RequestedScopes...)
 	}
 
 	requestedAt := stored.RequestedAt
 	if requestedAt.IsZero() {
 		requestedAt = time.Now().UTC()
 	}
-	return &fosite.Request{
+	return &oauth2.Request{
 		ID:                row.RequestID,
 		RequestedAt:       requestedAt,
 		Client:            client,
 		Session:           session,
 		GrantedScope:      grantedScopes,
 		RequestedScope:    requestedScopes,
-		RequestedAudience: append(fosite.Arguments{}, stored.RequestedAudience...),
-		GrantedAudience:   append(fosite.Arguments{}, stored.GrantedAudience...),
+		RequestedAudience: append(oauth2.Arguments{}, stored.RequestedAudience...),
+		GrantedAudience:   append(oauth2.Arguments{}, stored.GrantedAudience...),
 		Form:              cloneValues(stored.Form),
 	}, nil
 }
@@ -393,23 +473,32 @@ type clientWrapper struct {
 }
 
 func (c clientWrapper) GetID() string { return c.client.ID }
-func (c clientWrapper) GetHashedSecret() []byte {
-	return []byte(c.client.ClientSecretHash)
+func (c clientWrapper) GetClientSecret() oauth2.ClientSecret {
+	if c.client.ClientSecretHash == "" {
+		return nil
+	}
+	return oauth2.NewBCryptClientSecret(c.client.ClientSecretHash)
+}
+func (c clientWrapper) GetClientSecretPlainText() ([]byte, bool, error) {
+	return nil, c.client.ClientSecretHash != "", nil
 }
 func (c clientWrapper) GetRedirectURIs() []string {
 	return append([]string{}, c.client.RedirectURIs...)
 }
-func (c clientWrapper) GetGrantTypes() fosite.Arguments {
-	return append(fosite.Arguments{}, c.client.GrantTypes...)
+func (c clientWrapper) GetGrantTypes() oauth2.Arguments {
+	return append(oauth2.Arguments{}, c.client.GrantTypes...)
 }
-func (c clientWrapper) GetResponseTypes() fosite.Arguments {
-	return append(fosite.Arguments{}, c.client.ResponseTypes...)
+func (c clientWrapper) GetResponseTypes() oauth2.Arguments {
+	return append(oauth2.Arguments{}, c.client.ResponseTypes...)
 }
-func (c clientWrapper) GetScopes() fosite.Arguments {
-	return append(fosite.Arguments{}, c.client.Scopes...)
+func (c clientWrapper) GetScopes() oauth2.Arguments {
+	return append(oauth2.Arguments{}, c.client.Scopes...)
 }
-func (c clientWrapper) GetAudience() fosite.Arguments {
-	return append(fosite.Arguments{}, c.client.Audience...)
+func (c clientWrapper) GetAudience() oauth2.Arguments {
+	return append(oauth2.Arguments{}, c.client.Audience...)
+}
+func (c clientWrapper) GetResource() oauth2.Arguments {
+	return append(oauth2.Arguments{}, c.client.Audience...)
 }
 func (c clientWrapper) IsPublic() bool { return c.client.IsPublic }
 
@@ -423,7 +512,7 @@ type storedRequestData struct {
 	GrantedAudience   []string            `json:"grantedAudience,omitempty"`
 }
 
-func marshalRequestData(requester fosite.Requester) (map[string]any, error) {
+func marshalRequestData(requester oauth2.Requester) (map[string]any, error) {
 	stored := storedRequestData{
 		RequestedAt:       requester.GetRequestedAt(),
 		RequestedScopes:   append([]string{}, requester.GetRequestedScopes()...),

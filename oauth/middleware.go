@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ory/fosite"
+	"authelia.com/provider/oauth2"
 )
 
 type contextKey string
@@ -39,7 +39,7 @@ type TargetResolver func(r *http.Request) (Target, error)
 // BearerConfig configures Bearer middleware.
 type BearerConfig struct {
 	Introspector         TokenIntrospector
-	SessionFactory       func() fosite.Session
+	SessionFactory       func() oauth2.Session
 	ResourceMetadataURL  string
 	RequiredScopes       []string
 	TokenValidator       TokenValidator
@@ -56,7 +56,7 @@ func Bearer(cfg BearerConfig) func(http.Handler) http.Handler {
 		cfg.Now = time.Now
 	}
 	if cfg.SessionFactory == nil {
-		cfg.SessionFactory = func() fosite.Session { return NewEmptySession() }
+		cfg.SessionFactory = func() oauth2.Session { return NewEmptySession() }
 	}
 	if cfg.RecordUsageTimeout == 0 {
 		cfg.RecordUsageTimeout = 2 * time.Second
@@ -92,7 +92,7 @@ func Bearer(cfg BearerConfig) func(http.Handler) http.Handler {
 				writeBearerChallenge(w, cfg.ResourceMetadataURL, scopeHint, http.StatusUnauthorized)
 				return
 			}
-			_, request, err := cfg.Introspector.IntrospectToken(r.Context(), token, fosite.AccessToken, cfg.SessionFactory())
+			_, request, err := cfg.Introspector.IntrospectToken(r.Context(), token, oauth2.AccessToken, cfg.SessionFactory())
 			if err != nil {
 				writeBearerChallenge(w, cfg.ResourceMetadataURL, scopeHint, http.StatusUnauthorized)
 				return
@@ -101,7 +101,7 @@ func Bearer(cfg BearerConfig) func(http.Handler) http.Handler {
 				writeBearerChallenge(w, cfg.ResourceMetadataURL, scopeHint, http.StatusUnauthorized)
 				return
 			}
-			if expiresAt := request.GetSession().GetExpiresAt(fosite.AccessToken); !expiresAt.IsZero() && expiresAt.Before(cfg.Now()) {
+			if expiresAt := request.GetSession().GetExpiresAt(oauth2.AccessToken); !expiresAt.IsZero() && expiresAt.Before(cfg.Now()) {
 				writeBearerChallenge(w, cfg.ResourceMetadataURL, scopeHint, http.StatusUnauthorized)
 				return
 			}
@@ -164,8 +164,8 @@ func IsAuthDisabled(ctx context.Context) bool {
 }
 
 // WithScopes stores granted scopes in context.
-func WithScopes(ctx context.Context, scopes fosite.Arguments) context.Context {
-	return context.WithValue(ctx, contextKeyScopes, append(fosite.Arguments{}, scopes...))
+func WithScopes(ctx context.Context, scopes oauth2.Arguments) context.Context {
+	return context.WithValue(ctx, contextKeyScopes, append(oauth2.Arguments{}, scopes...))
 }
 
 // GetUserID returns the authenticated subject.
@@ -175,8 +175,8 @@ func GetUserID(ctx context.Context) string {
 }
 
 // GetScopes returns granted scopes.
-func GetScopes(ctx context.Context) fosite.Arguments {
-	value, _ := ctx.Value(contextKeyScopes).(fosite.Arguments)
+func GetScopes(ctx context.Context) oauth2.Arguments {
+	value, _ := ctx.Value(contextKeyScopes).(oauth2.Arguments)
 	return value
 }
 
@@ -223,10 +223,10 @@ func contextWithPAT(ctx context.Context, result *PATAuthResult) context.Context 
 	ctx = context.WithValue(ctx, contextKeyScopeType, result.ScopeType)
 	ctx = context.WithValue(ctx, contextKeyScopeTarget, result.ScopeTarget)
 	ctx = context.WithValue(ctx, contextKeyAuthSource, AuthSourcePAT)
-	return WithScopes(ctx, fosite.Arguments(result.Scopes))
+	return WithScopes(ctx, oauth2.Arguments(result.Scopes))
 }
 
-func contextWithOAuth(ctx context.Context, request fosite.AccessRequester) context.Context {
+func contextWithOAuth(ctx context.Context, request oauth2.AccessRequester) context.Context {
 	ctx = context.WithValue(ctx, contextKeyUserID, request.GetSession().GetSubject())
 	ctx = context.WithValue(ctx, contextKeyAuthSource, AuthSourceOAuth2)
 	return WithScopes(ctx, request.GetGrantedScopes())

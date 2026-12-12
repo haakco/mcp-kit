@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/ory/fosite"
+	"authelia.com/provider/oauth2"
 )
 
 // WriteAuthorizeError writes an RFC 6749 JSON error envelope.
 func WriteAuthorizeError(w http.ResponseWriter, err error) {
-	rfc := fosite.ErrorToRFC6749Error(err)
+	rfc := oauth2.ErrorToRFC6749Error(err)
 	status := rfc.StatusCode()
 	if status == 0 {
 		status = http.StatusBadRequest

@@ -3,14 +3,14 @@ package oauth
 import (
 	"context"
 
-	"github.com/ory/fosite"
+	"authelia.com/provider/oauth2"
 )
 
-// TokenIntrospector validates OAuth bearer tokens. Fosite providers implement this interface.
+// TokenIntrospector validates OAuth bearer tokens. OAuth2 providers implement this interface.
 type TokenIntrospector interface {
-	IntrospectToken(context.Context, string, fosite.TokenType, fosite.Session, ...string) (
-		fosite.TokenType,
-		fosite.AccessRequester,
+	IntrospectToken(context.Context, string, oauth2.TokenUse, oauth2.Session, ...string) (
+		oauth2.TokenUse,
+		oauth2.AccessRequester,
 		error,
 	)
 }

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ory/fosite"
-	"github.com/ory/fosite/handler/openid"
+	"authelia.com/provider/oauth2"
+	"authelia.com/provider/oauth2/handler/openid"
 
 	"github.com/haakco/mcp-kit/oauth"
 )
@@ -19,20 +19,20 @@ import (
 var errTestResolver = errors.New("resolve target")
 
 type mockIntrospector struct {
-	validTokens map[string]*fosite.AccessRequest
+	validTokens map[string]*oauth2.AccessRequest
 }
 
 func (m *mockIntrospector) IntrospectToken(
 	_ context.Context,
 	token string,
-	_ fosite.TokenType,
-	_ fosite.Session,
+	_ oauth2.TokenType,
+	_ oauth2.Session,
 	_ ...string,
-) (fosite.TokenType, fosite.AccessRequester, error) {
+) (oauth2.TokenType, oauth2.AccessRequester, error) {
 	if request, ok := m.validTokens[token]; ok {
-		return fosite.AccessToken, request, nil
+		return oauth2.AccessToken, request, nil
 	}
-	return "", nil, fosite.ErrInvalidTokenFormat
+	return "", nil, oauth2.ErrInvalidTokenFormat
 }
 
 type mockPATValidator struct {
@@ -49,7 +49,7 @@ func (m *mockPATValidator) ValidateAndResolve(_ context.Context, rawToken string
 
 	m.lastToken = rawToken
 	if m.result == nil {
-		return nil, fosite.ErrInvalidTokenFormat
+		return nil, oauth2.ErrInvalidTokenFormat
 	}
 	return m.result, nil
 }
@@ -66,7 +66,7 @@ func (m *mockPATValidator) RecordUsage(_ context.Context, tokenID string) {
 
 func TestBearerRejects401WithWWWAuthenticate(t *testing.T) {
 	middleware := oauth.Bearer(oauth.BearerConfig{
-		Introspector:        &mockIntrospector{validTokens: map[string]*fosite.AccessRequest{}},
+		Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{}},
 		ResourceMetadataURL: "https://mcp.example.test/.well-known/oauth-protected-resource",
 		RequiredScopes:      []string{"openid", "mcp.read", "mcp.write"},
 	})
@@ -101,7 +101,7 @@ func TestBearerRejects401WithWWWAuthenticate(t *testing.T) {
 
 func TestBearerInvalidTokenChallengeOmitsScopeHint(t *testing.T) {
 	middleware := oauth.Bearer(oauth.BearerConfig{
-		Introspector:        &mockIntrospector{validTokens: map[string]*fosite.AccessRequest{}},
+		Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{}},
 		ResourceMetadataURL: "https://mcp.example.test/.well-known/oauth-protected-resource",
 		RequiredScopes:      []string{"mcp.read", "mcp.write"},
 	})
@@ -136,13 +136,13 @@ func TestBearerInvalidTokenChallengeOmitsScopeHint(t *testing.T) {
 func TestBearerAcceptsCaseInsensitiveAuthScheme(t *testing.T) {
 	session := openid.NewDefaultSession()
 	session.Subject = "user-123"
-	session.ExpiresAt = map[fosite.TokenType]time.Time{fosite.AccessToken: time.Now().Add(time.Hour)}
-	request := fosite.NewAccessRequest(session)
-	request.GrantedScope = fosite.Arguments{"mcp.read"}
-	request.GrantedAudience = fosite.Arguments{"https://mcp.example.test/mcp"}
+	session.ExpiresAt = map[oauth2.TokenType]time.Time{oauth2.AccessToken: time.Now().Add(time.Hour)}
+	request := oauth2.NewAccessRequest(session)
+	request.GrantedScope = oauth2.Arguments{"mcp.read"}
+	request.GrantedAudience = oauth2.Arguments{"https://mcp.example.test/mcp"}
 
 	handler := oauth.Bearer(oauth.BearerConfig{
-		Introspector:     &mockIntrospector{validTokens: map[string]*fosite.AccessRequest{"valid-token": request}},
+		Introspector:     &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{"valid-token": request}},
 		ExpectedAudience: "https://mcp.example.test/mcp",
 	})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -161,14 +161,14 @@ func TestBearerAcceptsCaseInsensitiveAuthScheme(t *testing.T) {
 func TestBearerAcceptsValidJWT(t *testing.T) {
 	session := openid.NewDefaultSession()
 	session.Subject = "user-123"
-	session.ExpiresAt = map[fosite.TokenType]time.Time{}
-	session.ExpiresAt[fosite.AccessToken] = time.Now().Add(time.Hour)
-	request := fosite.NewAccessRequest(session)
-	request.GrantedScope = fosite.Arguments{"mcp.read"}
-	request.GrantedAudience = fosite.Arguments{"https://mcp.example.test/mcp"}
+	session.ExpiresAt = map[oauth2.TokenType]time.Time{}
+	session.ExpiresAt[oauth2.AccessToken] = time.Now().Add(time.Hour)
+	request := oauth2.NewAccessRequest(session)
+	request.GrantedScope = oauth2.Arguments{"mcp.read"}
+	request.GrantedAudience = oauth2.Arguments{"https://mcp.example.test/mcp"}
 
 	middleware := oauth.Bearer(oauth.BearerConfig{
-		Introspector:     &mockIntrospector{validTokens: map[string]*fosite.AccessRequest{"valid-token": request}},
+		Introspector:     &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{"valid-token": request}},
 		Now:              time.Now,
 		ExpectedAudience: "https://mcp.example.test/mcp",
 	})
@@ -249,7 +249,7 @@ func TestBearerRejectsInsufficientScope(t *testing.T) {
 		t.Fatal("handler was called without required scope")
 	}))
 
-	ctx := oauth.WithScopes(context.Background(), fosite.Arguments{"mcp.read"})
+	ctx := oauth.WithScopes(context.Background(), oauth2.Arguments{"mcp.read"})
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/mcp", nil).WithContext(ctx))
 
@@ -323,12 +323,12 @@ func TestRequireScopeForTargetAllowsPATInsideBoundary(t *testing.T) {
 func TestRequireScopeForTargetAllowsOAuthByScope(t *testing.T) {
 	session := openid.NewDefaultSession()
 	session.Subject = "user-123"
-	session.ExpiresAt = map[fosite.TokenType]time.Time{fosite.AccessToken: time.Now().Add(time.Hour)}
-	request := fosite.NewAccessRequest(session)
-	request.GrantedScope = fosite.Arguments{"mcp.write"}
-	request.GrantedAudience = fosite.Arguments{"https://mcp.example.test/mcp"}
+	session.ExpiresAt = map[oauth2.TokenType]time.Time{oauth2.AccessToken: time.Now().Add(time.Hour)}
+	request := oauth2.NewAccessRequest(session)
+	request.GrantedScope = oauth2.Arguments{"mcp.write"}
+	request.GrantedAudience = oauth2.Arguments{"https://mcp.example.test/mcp"}
 	handler := oauth.Bearer(oauth.BearerConfig{
-		Introspector:     &mockIntrospector{validTokens: map[string]*fosite.AccessRequest{"valid-token": request}},
+		Introspector:     &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{"valid-token": request}},
 		ExpectedAudience: "https://mcp.example.test/mcp",
 	})(oauth.RequireScopeForTarget("mcp.write", func(*http.Request) (oauth.Target, error) {
 		return oauth.Target{ScopeType: "workspace", Target: "workspace-1"}, nil
@@ -375,11 +375,11 @@ func TestRequireScopeForTargetRejectsResolverError(t *testing.T) {
 func TestBearerAcceptsOAuthWithoutExpectedAudience(t *testing.T) {
 	session := openid.NewDefaultSession()
 	session.Subject = "user-123"
-	session.ExpiresAt = map[fosite.TokenType]time.Time{fosite.AccessToken: time.Now().Add(time.Hour)}
-	request := fosite.NewAccessRequest(session)
-	request.GrantedScope = fosite.Arguments{"mcp.read"}
+	session.ExpiresAt = map[oauth2.TokenType]time.Time{oauth2.AccessToken: time.Now().Add(time.Hour)}
+	request := oauth2.NewAccessRequest(session)
+	request.GrantedScope = oauth2.Arguments{"mcp.read"}
 	handler := oauth.Bearer(oauth.BearerConfig{
-		Introspector: &mockIntrospector{validTokens: map[string]*fosite.AccessRequest{"valid-token": request}},
+		Introspector: &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{"valid-token": request}},
 	})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -457,24 +457,24 @@ func TestBearerChallengeShapePerRejectionReason(t *testing.T) {
 
 	expiredSession := openid.NewDefaultSession()
 	expiredSession.Subject = "user-expired"
-	expiredSession.ExpiresAt = map[fosite.TokenType]time.Time{}
-	expiredSession.ExpiresAt[fosite.AccessToken] = time.Now().Add(-time.Hour)
-	expiredRequest := fosite.NewAccessRequest(expiredSession)
-	expiredRequest.GrantedAudience = fosite.Arguments{"https://mcp.example.test/mcp"}
+	expiredSession.ExpiresAt = map[oauth2.TokenType]time.Time{}
+	expiredSession.ExpiresAt[oauth2.AccessToken] = time.Now().Add(-time.Hour)
+	expiredRequest := oauth2.NewAccessRequest(expiredSession)
+	expiredRequest.GrantedAudience = oauth2.Arguments{"https://mcp.example.test/mcp"}
 
 	wrongAudienceSession := openid.NewDefaultSession()
 	wrongAudienceSession.Subject = "user-wrong-aud"
-	wrongAudienceSession.ExpiresAt = map[fosite.TokenType]time.Time{}
-	wrongAudienceSession.ExpiresAt[fosite.AccessToken] = time.Now().Add(time.Hour)
-	wrongAudienceRequest := fosite.NewAccessRequest(wrongAudienceSession)
-	wrongAudienceRequest.GrantedAudience = fosite.Arguments{"https://other.example.test/mcp"}
+	wrongAudienceSession.ExpiresAt = map[oauth2.TokenType]time.Time{}
+	wrongAudienceSession.ExpiresAt[oauth2.AccessToken] = time.Now().Add(time.Hour)
+	wrongAudienceRequest := oauth2.NewAccessRequest(wrongAudienceSession)
+	wrongAudienceRequest.GrantedAudience = oauth2.Arguments{"https://other.example.test/mcp"}
 
 	tests := []struct {
 		name          string
 		cfg           oauth.BearerConfig
 		withScope     string
 		token         string
-		contextScopes fosite.Arguments
+		contextScopes oauth2.Arguments
 		wantCode      int
 		wantError     string
 		wantScopeHint string
@@ -482,7 +482,7 @@ func TestBearerChallengeShapePerRejectionReason(t *testing.T) {
 		{
 			name: "missing token",
 			cfg: oauth.BearerConfig{
-				Introspector:        &mockIntrospector{validTokens: map[string]*fosite.AccessRequest{}},
+				Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{}},
 				ResourceMetadataURL: metadataURL,
 			},
 			wantCode:  http.StatusUnauthorized,
@@ -491,7 +491,7 @@ func TestBearerChallengeShapePerRejectionReason(t *testing.T) {
 		{
 			name: "invalid token",
 			cfg: oauth.BearerConfig{
-				Introspector:        &mockIntrospector{validTokens: map[string]*fosite.AccessRequest{}},
+				Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{}},
 				ResourceMetadataURL: metadataURL,
 			},
 			token:     "not-a-token",
@@ -501,7 +501,7 @@ func TestBearerChallengeShapePerRejectionReason(t *testing.T) {
 		{
 			name: "expired token",
 			cfg: oauth.BearerConfig{
-				Introspector:        &mockIntrospector{validTokens: map[string]*fosite.AccessRequest{"expired": expiredRequest}},
+				Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{"expired": expiredRequest}},
 				ResourceMetadataURL: metadataURL,
 				Now:                 time.Now,
 			},
@@ -512,7 +512,7 @@ func TestBearerChallengeShapePerRejectionReason(t *testing.T) {
 		{
 			name: "wrong audience",
 			cfg: oauth.BearerConfig{
-				Introspector:        &mockIntrospector{validTokens: map[string]*fosite.AccessRequest{"wrong-aud": wrongAudienceRequest}},
+				Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{"wrong-aud": wrongAudienceRequest}},
 				ResourceMetadataURL: metadataURL,
 				Now:                 time.Now,
 				ExpectedAudience:    "https://mcp.example.test/mcp",
@@ -533,7 +533,7 @@ func TestBearerChallengeShapePerRejectionReason(t *testing.T) {
 			name:          "insufficient scope",
 			cfg:           oauth.BearerConfig{AllowUnauthenticated: true},
 			withScope:     "mcp.write",
-			contextScopes: fosite.Arguments{"mcp.read"},
+			contextScopes: oauth2.Arguments{"mcp.read"},
 			wantCode:      http.StatusForbidden,
 			wantError:     "insufficient_scope",
 			wantScopeHint: "mcp.write",
@@ -591,7 +591,7 @@ func TestBearerChallengeEscapesQuotedAuthParams(t *testing.T) {
 	const hostileURL = `https://mcp.example.test/a,b"c\d`
 
 	middleware := oauth.Bearer(oauth.BearerConfig{
-		Introspector:        &mockIntrospector{validTokens: map[string]*fosite.AccessRequest{}},
+		Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{}},
 		ResourceMetadataURL: hostileURL,
 	})
 	handler := middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {

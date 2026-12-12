@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/ory/fosite"
+	"authelia.com/provider/oauth2"
 
 	"github.com/haakco/mcp-kit/oauth"
 )
@@ -17,11 +17,11 @@ func buildAuthorizeRequest(
 	formPath string,
 	cleanParams url.Values,
 	original *http.Request,
-) (fosite.AuthorizeRequester, error) {
+) (oauth2.AuthorizeRequester, error) {
 	rawURL := publicURL + formPath + "?" + cleanParams.Encode()
 	clone, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, fosite.ErrServerError.WithWrap(err)
+		return nil, oauth2.ErrServerError.WithWrap(err)
 	}
 	if original != nil {
 		clone.Header = original.Header.Clone()
