@@ -447,6 +447,7 @@ func TestBearerAllowsWhenAuthDisabledExplicitly(t *testing.T) {
 		t.Fatalf("status = %d, want 204", response.Code)
 	}
 }
+
 // TestBearerChallengeShapePerRejectionReason pins the RFC 6750 challenge each
 // rejection path emits. Clients parse these headers by splitting on commas and
 // unescaping quoted strings, so the shape is part of the contract.

@@ -135,7 +135,7 @@ func (p *Provider) handleReplayableRefresh(w http.ResponseWriter, r *http.Reques
 	}
 	key := refreshReplayKey(clientID, refreshToken)
 	now := p.now().UTC()
-	if replay, ok := p.replayCache.replay(key, now); ok {
+	if replay, ok := p.replayRefresh(r.Context(), key, refreshToken, now); ok {
 		writeReplay(w, replay)
 		p.emitRefreshReplayAudit(r.Context(), clientID, key, replay, now)
 		return
@@ -143,7 +143,7 @@ func (p *Provider) handleReplayableRefresh(w http.ResponseWriter, r *http.Reques
 
 	owner := new(int)
 	value, _, _ := p.replayCache.group.Do(key, func() (any, error) {
-		if replay, ok := p.replayCache.replay(key, p.now().UTC()); ok {
+		if replay, ok := p.replayRefresh(r.Context(), key, refreshToken, p.now().UTC()); ok {
 			return refreshReplayOutcome{response: replay, owner: owner, isReplay: true}, nil
 		}
 		rotationAt := p.now().UTC()
@@ -169,6 +169,16 @@ func (p *Provider) handleReplayableRefresh(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	writeReplay(w, outcome.response)
+}
+
+// replayRefresh returns the cached response for a repeated refresh token. Shared
+// storage decides whether the token may be repeated; the cache belongs to one
+// process and only keeps the answer identical.
+func (p *Provider) replayRefresh(ctx context.Context, key, refreshToken string, now time.Time) (replayedTokenResponse, bool) {
+	if !p.refreshTokenUsable(ctx, refreshToken) {
+		return replayedTokenResponse{}, false
+	}
+	return p.replayCache.replay(key, now)
 }
 
 func (p *Provider) executeTokenRequest(

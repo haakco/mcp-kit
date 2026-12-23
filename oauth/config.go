@@ -39,8 +39,9 @@ type Config struct {
 
 	AuditEmitter audit.Emitter
 
-	// RefreshReplayWindow lets parallel clients replay the same successful
-	// refresh-token response for a short window after rotation.
+	// RefreshReplayWindow lets this process answer a repeated refresh token with
+	// the same response instead of new tokens. It cannot outlast
+	// storage.RefreshTokenGracePeriod, which decides whether a repeat is allowed.
 	RefreshReplayWindow time.Duration
 	Now                 func() time.Time
 

@@ -119,8 +119,13 @@ func TestStorageRefreshTokenRotation(t *testing.T) {
 	if _, err := store.GetAccessTokenSession(t.Context(), "access-old", &oidcsession.DefaultSession{}); !errors.Is(err, oauth2.ErrNotFound) {
 		t.Fatalf("old access token error = %v, want ErrNotFound", err)
 	}
-	if _, err := store.GetRefreshTokenSession(t.Context(), "refresh-old", &oidcsession.DefaultSession{}); !errors.Is(err, oauth2.ErrNotFound) {
-		t.Fatalf("old refresh token error = %v, want ErrNotFound", err)
+	if _, err := store.GetRefreshTokenSession(t.Context(), "refresh-old", &oidcsession.DefaultSession{}); err != nil {
+		t.Fatalf("old refresh token error = %v, want it repeatable in the grace period", err)
+	}
+	later := store.WithClock(func() time.Time { return time.Now().Add(storage.RefreshTokenGracePeriod) })
+	reused, err := later.GetRefreshTokenSession(t.Context(), "refresh-old", &oidcsession.DefaultSession{})
+	if !errors.Is(err, oauth2.ErrInactiveToken) || reused == nil {
+		t.Fatalf("old refresh token = %v, %v after the grace period, want the request and ErrInactiveToken", reused, err)
 	}
 
 	if err := store.CreateRefreshTokenSession(t.Context(), "refresh-new", "", requester); err != nil {

@@ -452,7 +452,8 @@ func TestTokenRejectsBadPKCE(t *testing.T) {
 
 func TestRefreshTokenRotation(t *testing.T) {
 	store := storage.NewMemoryStore()
-	provider := newTestProvider(t, store)
+	now := time.Now()
+	provider := newTestProviderWithConfig(t, store, oauth.Config{Now: func() time.Time { return now }})
 	savePKCEClient(t, store)
 	server := newOAuthTestServer(provider)
 	defer server.Close()
@@ -469,6 +470,7 @@ func TestRefreshTokenRotation(t *testing.T) {
 		t.Fatalf("refresh status = %d, want 200; body=%s", rotated.StatusCode, string(body))
 	}
 
+	now = now.Add(storage.RefreshTokenGracePeriod)
 	reused := refreshTokenRequest(t, server.URL, refreshToken)
 	defer func() { _ = reused.Body.Close() }()
 	if reused.StatusCode == http.StatusOK {
@@ -596,7 +598,7 @@ func TestRefreshTokenReplayAuditMetadata(t *testing.T) {
 	now := time.Date(2026, 7, 10, 10, 0, 0, 0, time.UTC)
 	provider := newTestProviderWithConfig(t, store, oauth.Config{
 		AuditEmitter:        emitter,
-		RefreshReplayWindow: 2 * time.Hour,
+		RefreshReplayWindow: 30 * time.Second,
 		Now:                 func() time.Time { return now },
 	})
 	savePKCEClient(t, store)
@@ -613,13 +615,13 @@ func TestRefreshTokenReplayAuditMetadata(t *testing.T) {
 	if body := readResponseBody(t, rotated); rotated.StatusCode != http.StatusOK {
 		t.Fatalf("refresh status = %d, want 200; body=%s", rotated.StatusCode, body)
 	}
-	now = now.Add(15 * time.Minute)
+	now = now.Add(5 * time.Second)
 	firstReplay := refreshTokenRequest(t, server.URL, refreshToken)
 	defer func() { _ = firstReplay.Body.Close() }()
 	if body := readResponseBody(t, firstReplay); firstReplay.StatusCode != http.StatusOK {
 		t.Fatalf("first replay status = %d, want 200; body=%s", firstReplay.StatusCode, body)
 	}
-	now = now.Add(45 * time.Minute)
+	now = now.Add(15 * time.Second)
 	secondReplay := refreshTokenRequest(t, server.URL, refreshToken)
 	defer func() { _ = secondReplay.Body.Close() }()
 	if body := readResponseBody(t, secondReplay); secondReplay.StatusCode != http.StatusOK {
@@ -637,11 +639,11 @@ func TestRefreshTokenReplayAuditMetadata(t *testing.T) {
 		secondReplayEvent.Metadata["refresh_token_fingerprint"] != fingerprint {
 		t.Fatal("refresh audit events do not share a stable token fingerprint")
 	}
-	assertMetadataEqual(t, firstReplayEvent, "replay_age_seconds", int64(15*60))
+	assertMetadataEqual(t, firstReplayEvent, "replay_age_seconds", int64(5))
 	assertMetadataEqual(t, firstReplayEvent, "replay_count", int64(1))
-	assertMetadataEqual(t, secondReplayEvent, "replay_age_seconds", int64(60*60))
+	assertMetadataEqual(t, secondReplayEvent, "replay_age_seconds", int64(20))
 	assertMetadataEqual(t, secondReplayEvent, "replay_count", int64(2))
-	assertMetadataEqual(t, secondReplayEvent, "replay_window_seconds", int64(2*60*60))
+	assertMetadataEqual(t, secondReplayEvent, "replay_window_seconds", int64(30))
 	assertMetadataEqual(t, secondReplayEvent, "cache_response_returned", true)
 	if firstReplayEvent.Metadata["first_replay_at"] != secondReplayEvent.Metadata["first_replay_at"] {
 		t.Fatal("first_replay_at changed between replay events")
@@ -693,7 +695,8 @@ func TestRefreshTokenFailureAuditIncludesFingerprintAfterReplayWindow(t *testing
 func TestTokenEndpointEmitsAuditEvents(t *testing.T) {
 	store := storage.NewMemoryStore()
 	emitter := &recordingAuditEmitter{}
-	provider := newTestProviderWithConfig(t, store, oauth.Config{AuditEmitter: emitter})
+	now := time.Now()
+	provider := newTestProviderWithConfig(t, store, oauth.Config{AuditEmitter: emitter, Now: func() time.Time { return now }})
 	savePKCEClient(t, store)
 	server := newOAuthTestServer(provider)
 	defer server.Close()
@@ -710,6 +713,7 @@ func TestTokenEndpointEmitsAuditEvents(t *testing.T) {
 		t.Fatalf("refresh status = %d, want 200; body=%s", rotated.StatusCode, refreshBody)
 	}
 
+	now = now.Add(storage.RefreshTokenGracePeriod)
 	reused := refreshTokenRequest(t, server.URL, refreshToken)
 	defer func() { _ = reused.Body.Close() }()
 	reuseBody := readResponseBody(t, reused)
