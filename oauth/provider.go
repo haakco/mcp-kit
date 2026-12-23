@@ -152,7 +152,6 @@ func newOAuthStorage(cfg Config) *storage.Storage {
 		ClientMetadataPolicy{
 			Audience:      cfg.Audience,
 			AllowedScopes: cfg.AllowedScopes,
-			DefaultScopes: cfg.DefaultScopes,
 		},
 		cfg.Now,
 	)
