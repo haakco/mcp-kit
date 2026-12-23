@@ -2,6 +2,7 @@ package mcpkit
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/haakco/mcp-kit/audit"
@@ -49,6 +50,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.Bearer.TokenValidator == nil {
 		cfg.Bearer.TokenValidator = cfg.Validator
+	}
+	if err := cfg.Bearer.Validate(); err != nil {
+		return nil, fmt.Errorf("mcpkit: %w", err)
 	}
 
 	handler := mcpmw.Envelope(cfg.Handler)

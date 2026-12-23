@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -38,20 +39,42 @@ type TargetResolver func(r *http.Request) (Target, error)
 
 // BearerConfig configures Bearer middleware.
 type BearerConfig struct {
-	Introspector         TokenIntrospector
-	SessionFactory       func() oauth2.Session
-	ResourceMetadataURL  string
+	Introspector        TokenIntrospector
+	SessionFactory      func() oauth2.Session
+	ResourceMetadataURL string
+	// RequiredScopes must all be granted to the OAuth token or PAT. A request
+	// without them gets 403 insufficient_scope, so the client can ask for more.
 	RequiredScopes       []string
 	TokenValidator       TokenValidator
 	Now                  func() time.Time
 	RecordUsageTimeout   time.Duration
 	MaxUsageRecorders    int
 	AllowUnauthenticated bool
-	ExpectedAudience     string
+
+	// ExpectedAudience is the resource URL of this server. OAuth tokens issued for
+	// another resource are refused. It is required with an Introspector.
+	ExpectedAudience string
 }
 
-// Bearer validates OAuth bearer tokens and optional PATs.
+// ErrExpectedAudienceRequired reports a BearerConfig that would accept OAuth
+// tokens issued for any resource.
+var ErrExpectedAudienceRequired = errors.New(
+	"oauth: BearerConfig.ExpectedAudience is required with an Introspector: set it to this server's resource URL")
+
+// Validate reports whether the configuration can protect a server.
+func (c BearerConfig) Validate() error {
+	if c.Introspector != nil && c.ExpectedAudience == "" {
+		return ErrExpectedAudienceRequired
+	}
+	return nil
+}
+
+// Bearer validates OAuth bearer tokens and optional PATs. It panics when
+// cfg.Validate fails; mcpkit.New returns that error instead.
 func Bearer(cfg BearerConfig) func(http.Handler) http.Handler {
+	if err := cfg.Validate(); err != nil {
+		panic(err)
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -68,6 +91,13 @@ func Bearer(cfg BearerConfig) func(http.Handler) http.Handler {
 	scopeHint := challengeScopeHint(cfg.RequiredScopes)
 
 	return func(next http.Handler) http.Handler {
+		serve := func(w http.ResponseWriter, r *http.Request, ctx context.Context) {
+			if !hasScopes(GetScopes(ctx), cfg.RequiredScopes) {
+				writeBearerChallenge(w, cfg.ResourceMetadataURL, scopeHint, http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
+		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if cfg.Introspector == nil && cfg.TokenValidator == nil && cfg.AllowUnauthenticated {
 				next.ServeHTTP(w, r.WithContext(WithAuthDisabled(r.Context())))
@@ -83,7 +113,7 @@ func Bearer(cfg BearerConfig) func(http.Handler) http.Handler {
 			if cfg.TokenValidator != nil {
 				if result, ok := validatePAT(r.Context(), cfg.TokenValidator, token); ok {
 					recordPATUsage(cfg.TokenValidator, result.TokenID, cfg.RecordUsageTimeout, usageLimiter)
-					next.ServeHTTP(w, r.WithContext(contextWithPAT(r.Context(), result)))
+					serve(w, r, contextWithPAT(r.Context(), result))
 					return
 				}
 			}
@@ -97,7 +127,7 @@ func Bearer(cfg BearerConfig) func(http.Handler) http.Handler {
 				writeBearerChallenge(w, cfg.ResourceMetadataURL, scopeHint, http.StatusUnauthorized)
 				return
 			}
-			if cfg.ExpectedAudience != "" && !request.GetGrantedAudience().Has(cfg.ExpectedAudience) {
+			if !request.GetGrantedAudience().Has(cfg.ExpectedAudience) {
 				writeBearerChallenge(w, cfg.ResourceMetadataURL, scopeHint, http.StatusUnauthorized)
 				return
 			}
@@ -106,9 +136,18 @@ func Bearer(cfg BearerConfig) func(http.Handler) http.Handler {
 				return
 			}
 
-			next.ServeHTTP(w, r.WithContext(contextWithOAuth(r.Context(), request)))
+			serve(w, r, contextWithOAuth(r.Context(), request))
 		})
 	}
+}
+
+func hasScopes(granted oauth2.Arguments, required []string) bool {
+	for _, scope := range required {
+		if trimmed := strings.TrimSpace(scope); trimmed != "" && !granted.Has(trimmed) {
+			return false
+		}
+	}
+	return true
 }
 
 // RequireScope denies requests that lack scope.

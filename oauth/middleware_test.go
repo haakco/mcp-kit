@@ -67,6 +67,7 @@ func (m *mockPATValidator) RecordUsage(_ context.Context, tokenID string) {
 func TestBearerRejects401WithWWWAuthenticate(t *testing.T) {
 	middleware := oauth.Bearer(oauth.BearerConfig{
 		Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{}},
+		ExpectedAudience:    "https://mcp.example.test/mcp",
 		ResourceMetadataURL: "https://mcp.example.test/.well-known/oauth-protected-resource",
 		RequiredScopes:      []string{"openid", "mcp.read", "mcp.write"},
 	})
@@ -102,6 +103,7 @@ func TestBearerRejects401WithWWWAuthenticate(t *testing.T) {
 func TestBearerInvalidTokenChallengeOmitsScopeHint(t *testing.T) {
 	middleware := oauth.Bearer(oauth.BearerConfig{
 		Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{}},
+		ExpectedAudience:    "https://mcp.example.test/mcp",
 		ResourceMetadataURL: "https://mcp.example.test/.well-known/oauth-protected-resource",
 		RequiredScopes:      []string{"mcp.read", "mcp.write"},
 	})
@@ -372,25 +374,70 @@ func TestRequireScopeForTargetRejectsResolverError(t *testing.T) {
 	}
 }
 
-func TestBearerAcceptsOAuthWithoutExpectedAudience(t *testing.T) {
-	session := openid.NewDefaultSession()
-	session.Subject = "user-123"
-	session.ExpiresAt = map[oauth2.TokenType]time.Time{oauth2.AccessToken: time.Now().Add(time.Hour)}
-	request := oauth2.NewAccessRequest(session)
-	request.GrantedScope = oauth2.Arguments{"mcp.read"}
-	handler := oauth.Bearer(oauth.BearerConfig{
-		Introspector: &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{"valid-token": request}},
-	})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
+func TestBearerWithoutExpectedAudiencePanics(t *testing.T) {
+	defer func() {
+		if err, _ := recover().(error); !errors.Is(err, oauth.ErrExpectedAudienceRequired) {
+			t.Fatalf("recovered %v, want ErrExpectedAudienceRequired", err)
+		}
+	}()
+	oauth.Bearer(oauth.BearerConfig{Introspector: &mockIntrospector{}})
+}
 
-	req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
-	req.Header.Set("Authorization", "Bearer valid-token")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, req)
+func TestBearerEnforcesRequiredScopes(t *testing.T) {
+	const (
+		resource    = "https://mcp.example.test/mcp"
+		metadataURL = "https://mcp.example.test/.well-known/oauth-protected-resource/mcp"
+	)
+	for _, source := range []string{oauth.AuthSourceOAuth2, oauth.AuthSourcePAT} {
+		for _, tt := range []struct {
+			name    string
+			granted []string
+			want    int
+		}{
+			{name: "all granted", granted: []string{"mcp.read", "mcp.write"}, want: http.StatusNoContent},
+			{name: "one missing", granted: []string{"mcp.read"}, want: http.StatusForbidden},
+			{name: "none granted", want: http.StatusForbidden},
+		} {
+			t.Run(source+"/"+tt.name, func(t *testing.T) {
+				cfg := oauth.BearerConfig{
+					RequiredScopes:      []string{"mcp.read", "mcp.write"},
+					ResourceMetadataURL: metadataURL,
+					ExpectedAudience:    resource,
+				}
+				if source == oauth.AuthSourcePAT {
+					cfg.TokenValidator = &mockPATValidator{result: &oauth.PATAuthResult{UserID: "user", Scopes: tt.granted}}
+				} else {
+					session := openid.NewDefaultSession()
+					session.ExpiresAt = map[oauth2.TokenType]time.Time{oauth2.AccessToken: time.Now().Add(time.Hour)}
+					request := oauth2.NewAccessRequest(session)
+					request.GrantedScope = tt.granted
+					request.GrantedAudience = oauth2.Arguments{resource}
+					cfg.Introspector = &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{"token": request}}
+				}
+				handler := oauth.Bearer(cfg)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusNoContent)
+				}))
+				request := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+				request.Header.Set("Authorization", "Bearer token")
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
 
-	if response.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204", response.Code)
+				if response.Code != tt.want {
+					t.Fatalf("status = %d, want %d", response.Code, tt.want)
+				}
+				if tt.want != http.StatusForbidden {
+					return
+				}
+				challenge := response.Header().Get("WWW-Authenticate")
+				for _, part := range []string{
+					`error="insufficient_scope"`, `scope="mcp.read mcp.write"`, `resource_metadata="` + metadataURL + `"`,
+				} {
+					if !strings.Contains(challenge, part) {
+						t.Errorf("WWW-Authenticate = %q, want %s", challenge, part)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -484,6 +531,7 @@ func TestBearerChallengeShapePerRejectionReason(t *testing.T) {
 			name: "missing token",
 			cfg: oauth.BearerConfig{
 				Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{}},
+				ExpectedAudience:    "https://mcp.example.test/mcp",
 				ResourceMetadataURL: metadataURL,
 			},
 			wantCode:  http.StatusUnauthorized,
@@ -493,6 +541,7 @@ func TestBearerChallengeShapePerRejectionReason(t *testing.T) {
 			name: "invalid token",
 			cfg: oauth.BearerConfig{
 				Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{}},
+				ExpectedAudience:    "https://mcp.example.test/mcp",
 				ResourceMetadataURL: metadataURL,
 			},
 			token:     "not-a-token",
@@ -503,6 +552,7 @@ func TestBearerChallengeShapePerRejectionReason(t *testing.T) {
 			name: "expired token",
 			cfg: oauth.BearerConfig{
 				Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{"expired": expiredRequest}},
+				ExpectedAudience:    "https://mcp.example.test/mcp",
 				ResourceMetadataURL: metadataURL,
 				Now:                 time.Now,
 			},
@@ -593,6 +643,7 @@ func TestBearerChallengeEscapesQuotedAuthParams(t *testing.T) {
 
 	middleware := oauth.Bearer(oauth.BearerConfig{
 		Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{}},
+		ExpectedAudience:    "https://mcp.example.test/mcp",
 		ResourceMetadataURL: hostileURL,
 	})
 	handler := middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {

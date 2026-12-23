@@ -98,8 +98,9 @@ func legacySessionData(t *testing.T, row storage.Session) map[string]any {
 
 func bearerStatus(provider *oauth.Provider, token string) int {
 	handler := oauth.Bearer(oauth.BearerConfig{
-		Introspector:   provider.OAuth2Provider(),
-		SessionFactory: func() oauth2.Session { return oauth.NewEmptySession() },
+		Introspector:     provider.OAuth2Provider(),
+		SessionFactory:   func() oauth2.Session { return oauth.NewEmptySession() },
+		ExpectedAudience: walkResource,
 	})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
 	request := httptest.NewRequest(http.MethodPost, "/mcp", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
