@@ -137,6 +137,7 @@ The kit cannot do these for you, and MCP 2026-07-28 expects them:
   `Content-Security-Policy`, keep `frame-ancestors 'none'`.
 - Pass `oauth.Config.AllowedScopes` that include every scope a tool may ask for. Scopes have no hierarchy: `mcp.write`
   does not imply `mcp.read`.
+- List in `RequiredScopes` only what every request needs. Check any other scope in the tool that needs it.
 - Leave `offline_access` out of `RequiredScopes` and the protected-resource metadata. It is about refresh tokens, not
   the resource.
 - Leave `SupportedProtocolVersions` unset, or clients on earlier revisions are refused.

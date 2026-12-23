@@ -7,8 +7,8 @@ The module is pre-1.0. Breaking API changes are allowed between minor versions a
 ## v0.8.0 - 2026-12-24
 
 Fixes three OAuth regressions from v0.7.0, closes gaps against MCP 2026-07-28 and updates dependencies. Consumers that
-use the kit's OAuth provider or storage on v0.7.0 should upgrade. Read the migration notes first: some configurations no
-longer start.
+use the kit's OAuth provider or storage on v0.7.0 should upgrade. Read the migration notes first: vorrent and
+skills refuse their clients until they change one setting each.
 
 ### Security
 
@@ -86,15 +86,16 @@ longer start.
 9. `RefreshReplayWindow` above 30 seconds no longer has an effect.
 10. Delete expired OAuth session rows on a schedule, because used refresh tokens now stay until they expire. No schema
     change is needed.
-11. `oauth.ClientMetadataPolicy.DefaultScopes` is gone.
+11. List in `RequiredScopes` only what every request needs, such as `mcp.read`, not every scope the server supports.
+12. `oauth.ClientMetadataPolicy.DefaultScopes` is gone.
 
 What each known consumer must change:
 
 | Consumer | Required scopes | Expected audience | PKCE | Cancellation, revisions and consent |
 |---|---|---|---|---|
 | custd | Not used | Not used | Not used | Admin `/mcp`: steps 6 and 7. Tenant and knowledge servers: step 7 |
-| vorrent | Not set, no change | **Must set `ExpectedAudience` to its resource URL, or it does not start** | Own provider, already required | Steps 6 and 7 |
-| skills | Not set, no change | Already set | Confidential clients must send PKCE | Steps 6 to 10. Its replay window of 5 minutes becomes 30 seconds |
+| vorrent | Not set, no change | **Must set `ExpectedAudience: resource` in `kitMCPHandler`.** It builds the server per request, so it starts without it but answers every MCP request with `500` | Own provider, already required | Steps 6 and 7 |
+| skills | **Must delete `cfg.Bearer.RequiredScopes = challengeScopes(...)` in `ConfigureKitServer`.** It lists every supported scope, so tokens with only `skills.read` would get `403`. Its tools check scopes themselves | Already set | Confidential clients must send PKCE | Steps 6 to 10. Its replay window of 5 minutes becomes 30 seconds |
 | meridian | Not set, no change | Already set | Confidential clients must send PKCE | Steps 7, 8 and 10 |
 
 ## v0.7.0 - 2026-12-12

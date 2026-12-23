@@ -44,6 +44,7 @@ type BearerConfig struct {
 	ResourceMetadataURL string
 	// RequiredScopes must all be granted to the OAuth token or PAT. A request
 	// without them gets 403 insufficient_scope, so the client can ask for more.
+	// List only what every request needs, not every scope the server supports.
 	RequiredScopes       []string
 	TokenValidator       TokenValidator
 	Now                  func() time.Time
