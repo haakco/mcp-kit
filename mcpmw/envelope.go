@@ -19,6 +19,8 @@ const (
 	codeParseError     = -32700
 	codeInvalidRequest = -32600
 	codeMethodNotFound = -32601
+	// codeUnsupportedProtocolVersion is defined by MCP 2026-07-28.
+	codeUnsupportedProtocolVersion = -32022
 )
 
 // Envelope rewrites plain-text HTTP error responses on the MCP transport
@@ -38,13 +40,14 @@ const (
 //     state is flushed verbatim and the writer falls back to pass-through —
 //     so successful streaming responses are unaffected.
 //   - For 4xx text/plain responses with a known SDK error prefix, rewrites
-//     them as a canonical JSON-RPC envelope with HTTP 200.
+//     them as a canonical JSON-RPC envelope with the same HTTP status.
 //   - 401 / 403 / 404 / 415 / other transport-level codes pass through
 //     untouched so WWW-Authenticate, Origin enforcement, etc. survive.
 //
 // The original SDK error message is preserved in the envelope's `error.data`
-// field so callers can debug. Per MCP transport guidance, JSON-RPC error
-// responses use HTTP 200; the JSON `error` object is the truth.
+// field so callers can debug. An unsupported protocol version carries the
+// `supported` and `requested` versions there instead, so a client can retry.
+// The status stays 400, as MCP 2026-07-28 requires for these errors.
 //
 // Originally extracted from vorrent/internal/mcpserver/jsonrpc_envelope.go.
 func Envelope(next http.Handler) http.Handler {
@@ -75,7 +78,7 @@ func envelope(w http.ResponseWriter, r *http.Request, next http.Handler) {
 	}
 
 	rawMessage := strings.TrimSpace(brw.body.String())
-	code, msg, ok := mapSDKError(rawMessage)
+	rpcErr, ok := mapSDKError(rawMessage, r.Header.Get("Mcp-Protocol-Version"))
 	if !ok {
 		brw.flush()
 		return
@@ -84,11 +87,7 @@ func envelope(w http.ResponseWriter, r *http.Request, next http.Handler) {
 	payload, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      extractID(body),
-		"error": map[string]any{
-			"code":    code,
-			"message": msg,
-			"data":    rawMessage,
-		},
+		"error":   rpcErr,
 	})
 	if err != nil {
 		brw.flush()
@@ -100,7 +99,7 @@ func envelope(w http.ResponseWriter, r *http.Request, next http.Handler) {
 	h.Del("Content-Length")
 	h.Del("X-Content-Type-Options")
 	h.Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(brw.statusCode)
 	_, _ = w.Write(payload)
 }
 
@@ -118,18 +117,37 @@ func shouldRewrite(brw *bufferedResponseWriter) bool {
 	return strings.HasPrefix(brw.header.Get("Content-Type"), "text/plain")
 }
 
-func mapSDKError(text string) (int, string, bool) {
+type rpcError struct {
+	Code    int    `json:"code"`
+	Data    any    `json:"data"`
+	Message string `json:"message"`
+}
+
+type unsupportedVersionData struct {
+	Supported []string `json:"supported"`
+	Requested string   `json:"requested"`
+}
+
+func mapSDKError(text string, requestedVersion string) (rpcError, bool) {
+	if _, rest, ok := strings.Cut(text, "Unsupported protocol version (supported versions: "); ok {
+		versions, _, _ := strings.Cut(rest, ")")
+		data := unsupportedVersionData{Supported: []string{}, Requested: requestedVersion}
+		for version := range strings.SplitSeq(versions, ",") {
+			data.Supported = append(data.Supported, strings.TrimSpace(version))
+		}
+		return rpcError{Code: codeUnsupportedProtocolVersion, Message: "Unsupported protocol version", Data: data}, true
+	}
 	switch {
 	case strings.HasPrefix(text, "malformed payload:"):
-		return codeParseError, "Parse error", true
+		return rpcError{Code: codeParseError, Message: "Parse error", Data: text}, true
 	case strings.Contains(text, "JSON RPC not handled"):
-		return codeMethodNotFound, "Method not found", true
+		return rpcError{Code: codeMethodNotFound, Message: "Method not found", Data: text}, true
 	case strings.Contains(text, "missing required"),
 		strings.Contains(text, "missing id"),
 		strings.Contains(text, "unexpected id"):
-		return codeInvalidRequest, "Invalid request", true
+		return rpcError{Code: codeInvalidRequest, Message: "Invalid request", Data: text}, true
 	default:
-		return 0, "", false
+		return rpcError{}, false
 	}
 }
 

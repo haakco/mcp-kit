@@ -2,6 +2,7 @@ package mcpkit_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,13 +31,25 @@ func TestNewComposesOriginBearerAndEnvelope(t *testing.T) {
 
 	server.Handler().ServeHTTP(response, request)
 
-	if response.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", response.Code, response.Body.String())
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want the handler's 400; body=%s", response.Code, response.Body.String())
 	}
 	if !strings.Contains(response.Body.String(), `"jsonrpc":"2.0"`) {
 		t.Fatalf("body = %q, want JSON-RPC envelope", response.Body.String())
 	}
 }
+
+func TestNewRequiresExpectedAudienceForOAuthTokens(t *testing.T) {
+	_, err := mcpkit.New(mcpkit.Config{
+		Handler: sdkBadRequestHandler(),
+		Bearer:  mcpkit.BearerConfig{Introspector: fakeIntrospector{}},
+	})
+	if !errors.Is(err, oauth.ErrExpectedAudienceRequired) {
+		t.Fatalf("New() error = %v, want ErrExpectedAudienceRequired", err)
+	}
+}
+
+type fakeIntrospector struct{ oauth.TokenIntrospector }
 
 func TestNewRejectsOriginBeforeAuth(t *testing.T) {
 	validator := &recordingTokenValidator{}
