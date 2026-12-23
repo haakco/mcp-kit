@@ -54,6 +54,7 @@ func New(cfg Config) (*Provider, error) {
 		Issuer:                cfg.Issuer,
 		MinParameterEntropy:   oauth2.MinParameterEntropy,
 		RefreshTokenScopes:    []string{},
+		EnforcePKCE:           true,
 	}
 	jwtStrategy := &jwt.DefaultStrategy{
 		Config: oauthConfig,
