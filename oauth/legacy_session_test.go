@@ -1,6 +1,10 @@
 package oauth_test
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha512"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,17 +19,32 @@ import (
 	"github.com/haakco/mcp-kit/oauth/storage"
 )
 
-// legacySessions is what a kit release that ran on ory/fosite issued and stored
-// for one PKCE sign-in. testdata/sessions_<version>.json was captured by running
-// that release.
+// legacySessions holds the credentials of one PKCE sign-in whose rows a kit
+// release on ory/fosite stored. testdata/sessions_<version>.json was captured by
+// running that release; only the credentials and the row signatures derived from
+// them are made here, in the format that release used.
 type legacySessions struct {
-	Code         string            `json:"code"`
-	AccessToken  string            `json:"access_token"`
-	RefreshToken string            `json:"refresh_token"`
-	Sessions     []storage.Session `json:"sessions"`
+	Code         string
+	AccessToken  string
+	RefreshToken string
 }
 
 const legacyVerifier = "test-code-verifier-1234567890-must-be-at-least-43-characters-long"
+
+// legacyToken builds a token as fosite's HMAC strategy did and returns it with
+// its signature.
+func legacyToken(t *testing.T, prefix string) (token, signature string) {
+	t.Helper()
+
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatalf("read random key: %v", err)
+	}
+	mac := hmac.New(sha512.New512_256, []byte("test-secret-must-be-32-bytes!!!!"))
+	_, _ = mac.Write(key)
+	signature = base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return prefix + base64.RawURLEncoding.EncodeToString(key) + "." + signature, signature
+}
 
 // loadLegacySessions stores the captured rows with every token expiry moved to
 // expiresAt, because the captured expiries are in the past.
@@ -36,14 +55,23 @@ func loadLegacySessions(t *testing.T, version string, expiresAt time.Time) (lega
 	if err != nil {
 		t.Fatalf("read captured sessions: %v", err)
 	}
-	var captured legacySessions
-	if err := json.Unmarshal(raw, &captured); err != nil {
+	var rows []storage.Session
+	if err := json.Unmarshal(raw, &rows); err != nil {
 		t.Fatalf("decode captured sessions: %v", err)
 	}
 
+	var issued legacySessions
+	signatures := map[string]string{}
+	issued.Code, signatures[storage.SessionTypeAuthorizationCode] = legacyToken(t, "ory_ac_")
+	issued.AccessToken, signatures[storage.SessionTypeAccessToken] = legacyToken(t, "ory_at_")
+	issued.RefreshToken, signatures[storage.SessionTypeRefreshToken] = legacyToken(t, "ory_rt_")
+	signatures[storage.SessionTypePKCE] = signatures[storage.SessionTypeAuthorizationCode]
+	signatures[storage.SessionTypeOIDC] = issued.Code
+
 	store := storage.NewMemoryStore()
 	savePKCEClient(t, store)
-	for _, row := range captured.Sessions {
+	for _, row := range rows {
+		row.Signature = signatures[row.Type]
 		expiries, ok := legacySessionData(t, row)["expires_at"].(map[string]any)
 		if !ok {
 			t.Fatalf("captured %s row has no expires_at", row.Type)
@@ -55,7 +83,7 @@ func loadLegacySessions(t *testing.T, version string, expiresAt time.Time) (lega
 			t.Fatalf("save captured %s row: %v", row.Type, err)
 		}
 	}
-	return captured, store
+	return issued, store
 }
 
 func legacySessionData(t *testing.T, row storage.Session) map[string]any {
