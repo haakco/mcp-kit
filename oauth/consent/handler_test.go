@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"authelia.com/provider/oauth2"
 	"github.com/google/uuid"
+	"authelia.com/provider/oauth2"
 
 	"github.com/haakco/mcp-kit/audit"
 	"github.com/haakco/mcp-kit/oauth"
@@ -74,6 +74,36 @@ func TestHandlerPOSTLoginGoodPasswordRendersConsent(t *testing.T) {
 	}
 }
 
+func TestHandlerConsentShowsRedirectHost(t *testing.T) {
+	renderer := &capturingRenderer{}
+	loginAndApprovalToken(t, newTestHandler(t, testHandlerConfig{renderer: renderer}), renderer)
+
+	callback, err := url.Parse(authorizeValues().Get("redirect_uri"))
+	if err != nil {
+		t.Fatalf("parse redirect_uri: %v", err)
+	}
+	if got := renderer.lastData.RedirectHost; got == "" || got != callback.Host {
+		t.Fatalf("RedirectHost = %q, want %q", got, callback.Host)
+	}
+}
+
+func TestHandlerPagesCannotBeFramed(t *testing.T) {
+	handler := newTestHandler(t, testHandlerConfig{})
+	for _, request := range []*http.Request{
+		httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+authorizeValues().Encode(), nil),
+		formRequest(authorizeValues()),
+	} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if got := response.Header().Get("X-Frame-Options"); got != "DENY" {
+			t.Errorf("%s X-Frame-Options = %q, want DENY", request.Method, got)
+		}
+		if got := response.Header().Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
+			t.Errorf("%s Content-Security-Policy = %q, want frame-ancestors 'none'", request.Method, got)
+		}
+	}
+}
+
 func TestHandlerPOSTApproveGoodTokenRedirectsWithCode(t *testing.T) {
 	renderer := &capturingRenderer{}
 	handler := newTestHandler(t, testHandlerConfig{renderer: renderer})
@@ -120,6 +150,9 @@ func TestHandlerPOSTDenyEmitsAccessDenied(t *testing.T) {
 	}
 	if !strings.Contains(response.Header().Get("Location"), "error=access_denied") {
 		t.Fatalf("location = %q, want access_denied", response.Header().Get("Location"))
+	}
+	if !strings.Contains(response.Header().Get("Location"), "iss=https") {
+		t.Fatalf("location = %q, want iss as the metadata advertises", response.Header().Get("Location"))
 	}
 	if got := emitter.lastAction(); got != consent.ActionConsentDenied {
 		t.Fatalf("audit action = %q", got)

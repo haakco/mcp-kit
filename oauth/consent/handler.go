@@ -38,6 +38,11 @@ func NewHandler(cfg Config) (*Handler, error) {
 
 // ServeHTTP implements http.Handler.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// No other site may frame these pages and trick the user into approving. A
+	// renderer that sets its own Content-Security-Policy must keep frame-ancestors.
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+
 	switch r.Method {
 	case http.MethodGet:
 		h.renderLogin(w, r.URL.Query(), "")
@@ -121,6 +126,7 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request, requester 
 		Authenticated: true,
 		DisplayName:   subject.Email,
 		ClientName:    ClientNameFromRequester(requester),
+		RedirectHost:  requester.GetRedirectURI().Host,
 		Scopes:        requestedScopes,
 		Resources:     ResourcesFromValues(withToken),
 		HiddenInputs:  HiddenInputs(withToken),

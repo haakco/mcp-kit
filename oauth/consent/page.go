@@ -25,10 +25,15 @@ type PageData struct {
 	Authenticated bool
 	DisplayName   string
 	ClientName    string
-	Scopes        []string
-	Resources     []string
-	HiddenInputs  []HiddenInput
-	FormAction    string
-	Error         string
-	RedirectURL   string
+
+	// RedirectHost is where the user is sent after approval. The consent page must
+	// show it: a client chooses its own name, so the name alone proves nothing.
+	RedirectHost string
+
+	Scopes       []string
+	Resources    []string
+	HiddenInputs []HiddenInput
+	FormAction   string
+	Error        string
+	RedirectURL  string
 }

@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"strings"
 
-	"authelia.com/provider/oauth2"
 	"github.com/google/uuid"
+	"authelia.com/provider/oauth2"
 
 	"github.com/haakco/mcp-kit/audit"
 	"github.com/haakco/mcp-kit/oauth"
