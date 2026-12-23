@@ -9,8 +9,8 @@ lifecycle, this kit is the wrong starting point.
 ## 1. Add the dependency
 
 ```bash
-go get github.com/haakco/mcp-kit@v0.6.0
-go get github.com/modelcontextprotocol/go-sdk@v1.8.0
+go get github.com/haakco/mcp-kit@v0.8.0
+go get github.com/modelcontextprotocol/go-sdk@v1.9.1
 ```
 
 Go 1.27 or newer is required.

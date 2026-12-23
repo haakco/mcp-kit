@@ -4,6 +4,38 @@ All notable changes to `mcp-kit` are documented here.
 
 The module is pre-1.0. Breaking API changes are allowed between minor versions and must include migration notes.
 
+## v0.8.0 - 2026-12-24
+
+Dependency release. The kit's own exported API is unchanged, but the new versions change responses that clients can see.
+
+### Changed
+
+- `authelia.com/provider/oauth2` v0.4.7 → v0.4.8:
+  - `invalid_client` is answered with `400` instead of `401` when the client did not use the `Authorization` header.
+    HTTP Basic failures still get `401` with a challenge, and the JSON error body is unchanged.
+  - The authorization-code redirect no longer carries `scope`. Read the granted scopes from the token response.
+  - A `code_verifier` sent for a code issued without a `code_challenge` returns `invalid_request`, not `invalid_grant`.
+  - A refused `response_mode` returns `invalid_request`; `unsupported_response_mode` is gone.
+- `github.com/modelcontextprotocol/go-sdk` v1.8.0 → v1.9.1:
+  - Handler errors without a code are sent as `-32603` instead of `0`.
+  - `prompts/get` without a required argument returns `-32602` before the prompt handler runs.
+  - SSE responses carry a `:` comment after 30 seconds of silence, so slow tool calls survive idle proxies. Tune or
+    disable it with `mcp.StreamableHTTPOptions.StreamKeepAlive`.
+  - Go clients decode numbers in `CallToolResult.StructuredContent` as `json.Number` instead of `float64`.
+  - `MCPGODEBUG` flags that restore the old behaviour are listed in the SDK's v1.9.0 release notes.
+- `github.com/go-jose/go-jose/v4` v4.1.6 → v4.1.9, which fixes five security advisories, and `golang.org/x/crypto`
+  v0.60.0 → v0.62.0.
+- Go toolchain `go1.27.4` → `go1.27.5`, which clears the standard-library `govulncheck` findings.
+
+### Migration
+
+1. Upgrade `mcp-kit`; Go raises the SDK and OAuth provider versions with it.
+2. Update tests or clients that expect `401` for `invalid_client` without Basic auth, `scope` on the redirect, JSON-RPC
+   error code `0`, or `float64` structured content.
+3. Code that uses `authelia.com/provider/oauth2` directly: a custom `Configurator` must implement several new methods,
+   and `OmitRedirectScopeParam` is replaced by `IncludeRedirectScopeParam`. Consumers that pass `*oauth2.Config` need no
+   change.
+
 ## v0.7.0 - 2026-12-12
 
 Migrated the OAuth 2.1 provider runtime from the stalled `github.com/ory/fosite` (`v0.49.0`) to `authelia.com/provider/oauth2` (`v0.4.7`), eliminating the transitive `github.com/go-jose/go-jose/v3` dependency and clearing all three `go-jose/v3` Dependabot alerts (`GHSA-mgcc-cww5-fp2q`, `GHSA-4w3g-jfj2-cw2q`, `GHSA-vvm8-gf78-28g4`). Existing `ory_at_`/`ory_rt_`/`ory_ac_` HMAC-SHA512/256 tokens remain valid via `NewHMACCoreStrategy(cfg, "ory_%s_")`.

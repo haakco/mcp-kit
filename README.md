@@ -5,7 +5,7 @@ A reusable Go library for building production-grade Model Context Protocol (MCP)
 > **Status:** Pre-1.0 (v0.x). API may change. Pin a specific minor version.
 >
 > **Protocol:** MCP revision **2026-07-28**, modern-only. The kit serves one revision, statelessly, with per-request
-> metadata instead of the retired `initialize` handshake. Requires Go 1.27 and MCP Go SDK v1.8.0.
+> metadata instead of the retired `initialize` handshake. Requires Go 1.27 and MCP Go SDK v1.9.1.
 
 ## What it does
 
