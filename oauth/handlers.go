@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,7 +72,7 @@ func (p *Provider) AuthorizeHandler(resolve SubjectResolver) http.Handler {
 			return
 		}
 		grantSubjectScopes(requester, subject.GrantedScopes)
-		p.grantDefaultAudience(requester)
+		p.grantTargets(requester)
 
 		response, err := p.oauth.NewAuthorizeResponse(ctx, requester, NewSession(subject))
 		if err != nil {
@@ -186,7 +187,7 @@ func (p *Provider) executeTokenRequest(
 		return recorder
 	}
 	clientID = requester.GetClient().GetID()
-	p.grantDefaultAudience(requester)
+	p.grantTargets(requester)
 
 	response, err := p.oauth.NewAccessResponse(ctx, requester)
 	if err != nil {
@@ -366,17 +367,31 @@ func (p *Provider) RegisterRoutes(mux *http.ServeMux, prefix string, resolve Sub
 	mux.Handle(prefix+"/register", p.RegisterHandler())
 }
 
-func (p *Provider) grantDefaultAudience(requester interface {
+// grantTargets grants every requested target, or the provider's audience when
+// the request names none. An MCP token's audience is its resource, so each target
+// is granted as both: clients may name it as `resource` on a later request, and
+// Bearer finds it in the granted audience.
+//
+// On a token request, the provider has already refused targets that the original
+// authorization did not grant.
+func (p *Provider) grantTargets(requester targetRequester) {
+	targets := slices.Concat(requester.GetRequestedAudience(), requester.GetRequestedResource())
+	if len(targets) == 0 && p.audience != "" {
+		targets = oauth2.Arguments{p.audience}
+		requester.SetRequestedAudience(targets)
+	}
+	for _, target := range targets {
+		requester.GrantAudience(target)
+		requester.GrantResource(target)
+	}
+}
+
+type targetRequester interface {
 	GetRequestedAudience() oauth2.Arguments
 	SetRequestedAudience(oauth2.Arguments)
+	GetRequestedResource() oauth2.Arguments
 	GrantAudience(string)
-}) {
-	if len(requester.GetRequestedAudience()) == 0 && p.audience != "" {
-		requester.SetRequestedAudience(oauth2.Arguments{p.audience})
-	}
-	for _, audience := range requester.GetRequestedAudience() {
-		requester.GrantAudience(audience)
-	}
+	GrantResource(string)
 }
 
 func grantSubjectScopes(requester interface {

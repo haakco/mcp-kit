@@ -168,7 +168,9 @@ func (h *Handler) completeApprove(w http.ResponseWriter, r *http.Request, reques
 		h.cfg.Provider.OAuth2Provider().WriteAuthorizeError(r.Context(), w, requester, oauth2.ErrInvalidRequest.WithHint("invalid mcp host"))
 		return
 	}
+	// The token is bound to this resource whether or not the client named it.
 	requester.GrantAudience(resource)
+	requester.GrantResource(resource)
 
 	response, err := h.cfg.Provider.OAuth2Provider().NewAuthorizeResponse(r.Context(), requester, oauth.NewSession(subject))
 	if err != nil {

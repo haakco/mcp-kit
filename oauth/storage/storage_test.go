@@ -265,7 +265,7 @@ type testClient struct {
 	id string
 }
 
-func (c *testClient) GetID() string                       { return c.id }
+func (c *testClient) GetID() string                        { return c.id }
 func (c *testClient) GetClientSecret() oauth2.ClientSecret { return nil }
 func (c *testClient) GetClientSecretPlainText() ([]byte, bool, error) {
 	return nil, false, nil
@@ -281,3 +281,70 @@ func (c *testClient) GetScopes() oauth2.Arguments {
 func (c *testClient) GetAudience() oauth2.Arguments { return oauth2.Arguments{"skills-api"} }
 func (c *testClient) GetResource() oauth2.Arguments { return oauth2.Arguments{"skills-api"} }
 func (c *testClient) IsPublic() bool                { return true }
+
+func TestStorageReadsLegacyClaimDates(t *testing.T) {
+	const (
+		zero      = "0001-01-01T00:00:00Z"
+		requested = "2026-07-01T10:00:00.5Z"
+	)
+	date := time.Date(2026, 7, 1, 11, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name          string
+		claims        map[string]any
+		wantErr       bool
+		wantExp       time.Time
+		wantRequested time.Time
+	}{
+		{name: "zero dates are unset", claims: map[string]any{"exp": zero, "iat": zero, "auth_time": zero, "rat": zero}},
+		{
+			name:          "dates keep their value",
+			claims:        map[string]any{"exp": "2026-07-01T13:00:00.9+02:00", "rat": requested},
+			wantExp:       date,
+			wantRequested: date.Add(-time.Hour + 500*time.Millisecond),
+		},
+		{name: "current numeric dates are untouched", claims: map[string]any{"exp": date.Unix()}, wantExp: date},
+		{name: "malformed exp", claims: map[string]any{"exp": "tomorrow"}, wantErr: true},
+		{name: "malformed iat", claims: map[string]any{"iat": ""}, wantErr: true},
+		{name: "malformed auth_time", claims: map[string]any{"auth_time": true}, wantErr: true},
+		{name: "malformed rat", claims: map[string]any{"rat": "yesterday"}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			memory := newTestMemoryStore(t)
+			if err := memory.SaveSession(t.Context(), storage.Session{
+				Type:      storage.SessionTypeAccessToken,
+				Signature: "legacy",
+				ClientID:  "client-id",
+				Active:    true,
+				Data:      map[string]any{"session": map[string]any{"id_token_claims": tt.claims}},
+			}); err != nil {
+				t.Fatalf("SaveSession() error = %v", err)
+			}
+
+			var session oidcsession.DefaultSession
+			_, err := storage.New(memory).GetAccessTokenSession(t.Context(), "legacy", &session)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("malformed session was accepted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("GetAccessTokenSession() error = %v", err)
+			}
+			if tt.wantExp.IsZero() != (session.Claims.ExpirationTime == nil) {
+				t.Fatalf("exp = %v, want %v", session.Claims.ExpirationTime, tt.wantExp)
+			}
+			if !tt.wantExp.IsZero() && !session.Claims.GetExpirationTimeSafe().Equal(tt.wantExp) {
+				t.Fatalf("exp = %v, want %v", session.Claims.GetExpirationTimeSafe(), tt.wantExp)
+			}
+			if !session.RequestedAt.Equal(tt.wantRequested) {
+				t.Fatalf("requested_at = %v, want %v", session.RequestedAt, tt.wantRequested)
+			}
+			if _, leaked := session.Claims.Extra["rat"]; leaked {
+				t.Fatal("rat leaked into the extra claims")
+			}
+		})
+	}
+}

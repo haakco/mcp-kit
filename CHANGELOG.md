@@ -6,7 +6,21 @@ The module is pre-1.0. Breaking API changes are allowed between minor versions a
 
 ## v0.8.0 - 2026-12-24
 
-Dependency release. The kit's own exported API is unchanged, but the new versions change responses that clients can see.
+Fixes three OAuth regressions from v0.7.0 and updates dependencies. Consumers that use the kit's OAuth provider or
+storage on v0.7.0 should upgrade. The new dependency versions change responses that clients can see.
+
+### Fixed
+
+- Sessions stored before v0.7.0 can be read again. Their ID-token claims hold dates as text, which the new provider
+  could not decode, so existing access tokens got `401` and refreshes and code exchanges got `500`. Expiries are kept,
+  never extended, and malformed dates are still refused.
+- `entschema` accepts every session type that the storage writes. It refused the two types added in v0.7.0
+  (`pkce_challenge_used` and `oidc_nonce_used`), so authorizing with PKCE failed. `storage.SessionTypes()` is now the
+  single list.
+- Clients can send the RFC 8707 `resource` parameter in token requests. After an authorization that granted it, the code
+  exchange and refresh were refused with `invalid_target`. Requested and granted resources are now stored; older rows
+  use their granted audience. A resource that was not granted is still refused. A token requested with only `resource`
+  also carries it as its audience, so `ExpectedAudience` accepts it.
 
 ### Changed
 
@@ -15,8 +29,11 @@ Dependency release. The kit's own exported API is unchanged, but the new version
     HTTP Basic failures still get `401` with a challenge, and the JSON error body is unchanged.
   - The authorization-code redirect no longer carries `scope`. Read the granted scopes from the token response.
   - A `code_verifier` sent for a code issued without a `code_challenge` returns `invalid_request`, not `invalid_grant`.
-  - A refused `response_mode` returns `invalid_request`; `unsupported_response_mode` is gone.
+  - A refused `response_mode` returns `invalid_request`; `unsupported_response_mode` and the Go variable
+    `oauth2.ErrUnsupportedResponseMode` are gone.
 - `github.com/modelcontextprotocol/go-sdk` v1.8.0 → v1.9.1:
+  - A server limited to `2026-07-28` answers a request without a protocol version, such as a legacy `initialize`, with
+    `400` and JSON-RPC `-32022`. It used to answer `200`.
   - Handler errors without a code are sent as `-32603` instead of `0`.
   - `prompts/get` without a required argument returns `-32602` before the prompt handler runs.
   - SSE responses carry a `:` comment after 30 seconds of silence, so slow tool calls survive idle proxies. Tune or
@@ -31,14 +48,21 @@ Dependency release. The kit's own exported API is unchanged, but the new version
 
 1. Upgrade `mcp-kit`; Go raises the SDK and OAuth provider versions with it.
 2. Update tests or clients that expect `401` for `invalid_client` without Basic auth, `scope` on the redirect, JSON-RPC
-   error code `0`, or `float64` structured content.
+   error code `0`, `200` for a legacy `initialize`, or `float64` structured content.
 3. Code that uses `authelia.com/provider/oauth2` directly: a custom `Configurator` must implement several new methods,
    and `OmitRedirectScopeParam` is replaced by `IncludeRedirectScopeParam`. Consumers that pass `*oauth2.Config` need no
-   change.
+   change. Remove uses of `oauth2.ErrUnsupportedResponseMode`.
+4. Clients saved outside the kit's registration handlers need the MCP resource URL in `storage.Client.Audience`. The
+   provider refuses a `resource` that is not listed there.
+5. Consumers with their own provider or session store must store granted resources themselves, and must grant the
+   resource as the audience if that is what their verifier checks.
 
 ## v0.7.0 - 2026-12-12
 
-Migrated the OAuth 2.1 provider runtime from the stalled `github.com/ory/fosite` (`v0.49.0`) to `authelia.com/provider/oauth2` (`v0.4.7`), eliminating the transitive `github.com/go-jose/go-jose/v3` dependency and clearing all three `go-jose/v3` Dependabot alerts (`GHSA-mgcc-cww5-fp2q`, `GHSA-4w3g-jfj2-cw2q`, `GHSA-vvm8-gf78-28g4`). Existing `ory_at_`/`ory_rt_`/`ory_ac_` HMAC-SHA512/256 tokens remain valid via `NewHMACCoreStrategy(cfg, "ory_%s_")`.
+Migrated the OAuth 2.1 provider runtime from the stalled `github.com/ory/fosite` (`v0.49.0`) to `authelia.com/provider/oauth2` (`v0.4.7`), eliminating the transitive `github.com/go-jose/go-jose/v3` dependency and clearing all three `go-jose/v3` Dependabot alerts (`GHSA-mgcc-cww5-fp2q`, `GHSA-4w3g-jfj2-cw2q`, `GHSA-vvm8-gf78-28g4`). Existing `ory_at_`/`ory_rt_`/`ory_ac_` HMAC-SHA512/256 tokens keep their format via `NewHMACCoreStrategy(cfg, "ory_%s_")`.
+
+> **Correction (v0.8.0):** this entry first said that existing tokens remain valid. They do not on v0.7.0, because it
+> cannot read sessions stored by earlier releases. Upgrade to v0.8.0 instead.
 
 ### Breaking changes
 

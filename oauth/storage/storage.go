@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"strings"
 	"time"
@@ -28,6 +29,20 @@ const (
 	SessionTypePKCEChallengeUsed = "pkce_challenge_used"
 	SessionTypeOIDCNonceUsed     = "oidc_nonce_used"
 )
+
+// SessionTypes returns every Session.Type the kit stores. A consumer's Store
+// must accept all of them.
+func SessionTypes() []string {
+	return []string{
+		SessionTypeAuthorizationCode,
+		SessionTypeAccessToken,
+		SessionTypeRefreshToken,
+		SessionTypePKCE,
+		SessionTypeOIDC,
+		SessionTypePKCEChallengeUsed,
+		SessionTypeOIDCNonceUsed,
+	}
+}
 
 var (
 	_ oauth2.Storage                     = (*Storage)(nil)
@@ -56,12 +71,15 @@ type ClientMetadataResolver interface {
 
 // Client is the persisted OAuth client shape required by Fosite.
 type Client struct {
-	ID               string
-	Name             string
-	RedirectURIs     []string
-	GrantTypes       []string
-	ResponseTypes    []string
-	Scopes           []string
+	ID            string
+	Name          string
+	RedirectURIs  []string
+	GrantTypes    []string
+	ResponseTypes []string
+	Scopes        []string
+	// Audience lists the resource URLs the client may request, as `audience` or
+	// as RFC 8707 `resource`. A client with none is refused with invalid_target
+	// when it names a resource.
 	Audience         []string
 	IsPublic         bool
 	ClientSecretHash string
@@ -428,7 +446,7 @@ func (s *Storage) rowToRequester(ctx context.Context, row Session, session oauth
 		return nil, err
 	}
 	if session != nil && stored.Session != nil {
-		data, err := json.Marshal(stored.Session)
+		data, err := json.Marshal(upgradeLegacySession(stored.Session))
 		if err != nil {
 			return nil, fmt.Errorf("re-marshal session data: %w", err)
 		}
@@ -451,6 +469,12 @@ func (s *Storage) rowToRequester(ctx context.Context, row Session, session oauth
 		requestedScopes = append(oauth2.Arguments{}, stored.RequestedScopes...)
 	}
 
+	// Rows written before v0.8.0 recorded the resource only as the audience.
+	grantedResource := stored.GrantedResource
+	if len(grantedResource) == 0 {
+		grantedResource = stored.GrantedAudience
+	}
+
 	requestedAt := stored.RequestedAt
 	if requestedAt.IsZero() {
 		requestedAt = time.Now().UTC()
@@ -464,8 +488,54 @@ func (s *Storage) rowToRequester(ctx context.Context, row Session, session oauth
 		RequestedScope:    requestedScopes,
 		RequestedAudience: append(oauth2.Arguments{}, stored.RequestedAudience...),
 		GrantedAudience:   append(oauth2.Arguments{}, stored.GrantedAudience...),
+		RequestedResource: append(oauth2.Arguments{}, stored.RequestedResource...),
+		GrantedResource:   append(oauth2.Arguments{}, grantedResource...),
 		Form:              cloneValues(stored.Form),
 	}, nil
+}
+
+// upgradeLegacySession rewrites session data stored before v0.7.0, when the
+// provider was ory/fosite, into the form the current provider reads. Fosite
+// stored the ID token dates as RFC 3339 strings, with the zero time for an unset
+// date, and kept the request time in the claims as `rat`. A value that is not
+// such a date is passed on unchanged, so the provider still refuses it.
+func upgradeLegacySession(session map[string]any) map[string]any {
+	claims, ok := session["id_token_claims"].(map[string]any)
+	if !ok {
+		return session
+	}
+	session, claims = maps.Clone(session), maps.Clone(claims)
+	session["id_token_claims"] = claims
+
+	for _, name := range []string{"exp", "iat", "auth_time"} {
+		date, ok := legacyDate(claims[name])
+		if !ok {
+			continue
+		}
+		if date.IsZero() {
+			delete(claims, name)
+			continue
+		}
+		// Whole seconds round down, so an expiry never moves later.
+		claims[name] = date.Unix()
+	}
+
+	if requestedAt, ok := claims["rat"]; ok {
+		if _, exists := session["requested_at"]; !exists {
+			session["requested_at"] = requestedAt
+		}
+		delete(claims, "rat")
+	}
+	return session
+}
+
+func legacyDate(value any) (time.Time, bool) {
+	text, ok := value.(string)
+	if !ok {
+		return time.Time{}, false
+	}
+	date, err := time.Parse(time.RFC3339Nano, text)
+	return date, err == nil
 }
 
 type clientWrapper struct {
@@ -510,6 +580,8 @@ type storedRequestData struct {
 	GrantedScopes     []string            `json:"grantedScopes,omitempty"`
 	RequestedAudience []string            `json:"requestedAudience,omitempty"`
 	GrantedAudience   []string            `json:"grantedAudience,omitempty"`
+	RequestedResource []string            `json:"requestedResource,omitempty"`
+	GrantedResource   []string            `json:"grantedResource,omitempty"`
 }
 
 func marshalRequestData(requester oauth2.Requester) (map[string]any, error) {
@@ -519,6 +591,8 @@ func marshalRequestData(requester oauth2.Requester) (map[string]any, error) {
 		GrantedScopes:     append([]string{}, requester.GetGrantedScopes()...),
 		RequestedAudience: append([]string{}, requester.GetRequestedAudience()...),
 		GrantedAudience:   append([]string{}, requester.GetGrantedAudience()...),
+		RequestedResource: append([]string{}, requester.GetRequestedResource()...),
+		GrantedResource:   append([]string{}, requester.GetGrantedResource()...),
 		Form:              map[string][]string{},
 	}
 	if stored.RequestedAt.IsZero() {
