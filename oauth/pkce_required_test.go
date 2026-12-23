@@ -3,6 +3,7 @@ package oauth_test
 import (
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/haakco/mcp-kit/oauth/storage"
@@ -49,8 +50,9 @@ func TestConfidentialClientMustUsePKCE(t *testing.T) {
 				t.Fatalf("parse location: %v", err)
 			}
 			if challenge == "" {
-				if got := location.Query().Get("error"); got != "invalid_request" {
-					t.Fatalf("status = %d, error = %q, want invalid_request; body=%s", response.StatusCode, got, readResponseBody(t, response))
+				body := readResponseBody(t, response)
+				if response.StatusCode != http.StatusBadRequest || !strings.Contains(body, "invalid_request") {
+					t.Fatalf("status = %d, body = %s, want 400 invalid_request", response.StatusCode, body)
 				}
 			} else if response.StatusCode >= http.StatusBadRequest || location.Query().Get("code") == "" {
 				t.Fatalf("status = %d, location = %q, want a code; body=%s", response.StatusCode, location, readResponseBody(t, response))
