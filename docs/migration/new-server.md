@@ -3,8 +3,7 @@
 This is the shortest path to a working MCP server on revision **2026-07-28**. It assumes the kit owns transport,
 OAuth, discovery, and key rotation, and that you own the SDK `mcp.Server`, its tools, and your user data.
 
-The kit is modern-only: one protocol revision, no sessions, no `initialize` handshake. If you need the legacy
-lifecycle, this kit is the wrong starting point.
+There are no sessions. Clients on earlier revisions, which open with `initialize`, are served on the same endpoint.
 
 ## 1. Add the dependency
 
@@ -17,7 +16,7 @@ Go 1.27 or newer is required.
 
 ## 2. Build the SDK server
 
-The consumer owns the `mcp.Server`. Two settings are not optional for 2026-07-28:
+The consumer owns the `mcp.Server`. Two settings are not optional:
 
 ```go
 sdkServer := mcp.NewServer(
@@ -28,9 +27,8 @@ sdkServer := mcp.NewServer(
         // historical default logging capability, which 2026-07-28 deprecated.
         // Tool/resource/prompt capabilities are still inferred from handlers.
         Capabilities: &mcp.ServerCapabilities{},
-        // Serve exactly one revision. An empty list serves every legacy
-        // revision too, which you do not want and cannot test.
-        SupportedProtocolVersions: []string{mcpkit.ProtocolVersion},
+        // SupportedProtocolVersions stays unset, so clients on earlier
+        // revisions are served too.
         // MCP defaults an absent cacheScope to "public". That is wrong for a
         // server that authenticates callers.
         SetCacheable: mcpkit.PrivateCache(mcpkit.DefaultCacheTTL),
@@ -50,6 +48,9 @@ handler := mcp.NewStreamableHTTPHandler(
     &mcp.StreamableHTTPOptions{
         // Mandatory: a non-stateless handler rejects 2026-07-28 outright.
         Stateless: true,
+        // A client cancels a 2026-07-28 request by closing it. Without this the
+        // tool keeps running.
+        PropagateRequestCancellation: true,
     },
 )
 ```
@@ -119,14 +120,14 @@ there are no sessions, and advertising the header invites clients to depend on i
 ## 7. First probe
 
 Prove discovery and the tool list before anything else. See
-[`PR-02`](../lessons.md) for the exact commands. In short: POST `server/discover`, assert `supportedVersions` is exactly
-`["2026-07-28"]` and no `Mcp-Session-Id` response header appears; then POST `tools/list` and check your inventory.
+[`PR-02`](../lessons.md) for the exact commands. In short: POST `server/discover`, assert `supportedVersions` includes
+`2026-07-28` and no `Mcp-Session-Id` response header appears; then POST `tools/list` and check your inventory.
 
 Common failures:
 
 | Symptom | Cause |
 |---|---|
-| `400` with plain-text `Unsupported protocol version` | You sent a pre-2026-07-28 `Mcp-Protocol-Version`. See [`TQ-04`](../lessons.md). |
+| `-32022` | The server does not support the version you sent; `data.supported` lists the ones it does. See [`TQ-04`](../lessons.md). |
 | `405` on a request you expected to work | You used `GET` or `DELETE`; stateless serves `POST` only. |
 | `-32020` | `Mcp-Method`, `Mcp-Name`, or `Mcp-Protocol-Version` disagrees with the body. |
 | `-32602` | `_meta` is missing `protocolVersion` or `clientCapabilities`. |

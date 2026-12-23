@@ -11,7 +11,7 @@ import (
 	"github.com/haakco/mcp-kit/mcpkit"
 )
 
-// TestProtocolVersionIsOfferedBySDK guards the kit's modern-only contract: the
+// TestProtocolVersionIsOfferedBySDK guards the kit's target: the
 // revision mcp-kit targets must still be one the SDK can negotiate.
 func TestProtocolVersionIsOfferedBySDK(t *testing.T) {
 	if !slices.Contains(mcp.SupportedProtocolVersions(), mcpkit.ProtocolVersion) {

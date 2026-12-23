@@ -104,12 +104,12 @@ curl -fsSi -X POST "$MCP_BASE_URL/mcp" \
 # No sessions: this must print nothing.
 grep -i '^mcp-session-id:' "$EVIDENCE_DIR/discover.txt" && echo "FAIL: session header present"
 
-# The server must advertise exactly one revision.
+# The server must advertise the current revision.
 grep '^data: ' "$EVIDENCE_DIR/discover.txt" | head -1 | sed 's/^data: //' \
-  | jq -e '.result.supportedVersions == ["2026-07-28"] | .result.cacheScope, .result.resultType'
+  | jq -e '(.result.supportedVersions | index("2026-07-28") != null) | .result.cacheScope, .result.resultType'
 ```
 
-Expected: `supportedVersions` is exactly `["2026-07-28"]`, `cacheScope` is `private`, `resultType` is `complete`, and
+Expected: `supportedVersions` includes `2026-07-28`, `cacheScope` is `private`, `resultType` is `complete`, and
 no `Mcp-Session-Id` header is present.
 
 ### Smoke Surface Inventory

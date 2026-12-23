@@ -9,11 +9,9 @@ import (
 
 // ProtocolVersion is the MCP revision mcp-kit targets.
 //
-// The kit is modern-only. Servers restrict themselves to this revision, serve
-// Streamable HTTP statelessly, and carry per-request metadata instead of the
-// retired initialize handshake. Pass it to
-// mcp.ServerOptions.SupportedProtocolVersions so a server advertises exactly
-// one revision.
+// Leave mcp.ServerOptions.SupportedProtocolVersions unset. Servers then also
+// serve the earlier revisions of the SDK, and clients that open with initialize
+// keep working.
 const ProtocolVersion = "2026-07-28"
 
 // DefaultCacheTTL is the freshness window PrivateCache applies when the caller

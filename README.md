@@ -4,8 +4,8 @@ A reusable Go library for building production-grade Model Context Protocol (MCP)
 
 > **Status:** Pre-1.0 (v0.x). API may change. Pin a specific minor version.
 >
-> **Protocol:** MCP revision **2026-07-28**, modern-only. The kit serves one revision, statelessly, with per-request
-> metadata instead of the retired `initialize` handshake. Requires Go 1.27 and MCP Go SDK v1.9.1.
+> **Protocol:** MCP revision **2026-07-28**, served statelessly, beside the earlier revisions the SDK supports. Clients
+> that still open with `initialize` keep working. Requires Go 1.27 and MCP Go SDK v1.9.1.
 
 ## What it does
 
@@ -63,8 +63,7 @@ func main() {
             Instructions: "...",
             // Explicit empty capabilities: stops the SDK advertising the
             // deprecated default logging capability.
-            Capabilities:              &mcp.ServerCapabilities{},
-            SupportedProtocolVersions: []string{mcpkit.ProtocolVersion},
+            Capabilities: &mcp.ServerCapabilities{},
             // Authenticated results must not be cached as public.
             SetCacheable: mcpkit.PrivateCache(mcpkit.DefaultCacheTTL),
         },
@@ -78,8 +77,10 @@ func main() {
     mcpServer, err := mcpkit.New(mcpkit.Config{
         Handler: mcp.NewStreamableHTTPHandler(
             func(*http.Request) *mcp.Server { return sdkServer },
-            // Mandatory for 2026-07-28 over Streamable HTTP.
-            &mcp.StreamableHTTPOptions{Stateless: true},
+            &mcp.StreamableHTTPOptions{
+                Stateless:                    true, // mandatory for 2026-07-28
+                PropagateRequestCancellation: true, // closing the request cancels it
+            },
         ),
         Bearer: mcpkit.BearerConfig{
             TokenValidator:      myapp.NewPATValidator(db),
@@ -125,6 +126,24 @@ metadata, and JSON-RPC envelope behavior. Consumers must still enforce
 tool/resource permissions and audit every sensitive domain operation in their
 handlers.
 
+### What your server must do
+
+The kit cannot do these for you, and MCP 2026-07-28 expects them:
+
+- Serve the issuer and the MCP endpoint over HTTPS, except on loopback.
+- Set `BearerConfig.ExpectedAudience` to the MCP resource URL. Construction fails without it when OAuth is on.
+- Never pass a client's token on to another service. Use your own credentials there.
+- Show `PageData.ClientName` **and** `PageData.RedirectHost` on the consent page. If you set your own
+  `Content-Security-Policy`, keep `frame-ancestors 'none'`.
+- Pass `oauth.Config.AllowedScopes` that include every scope a tool may ask for. Scopes have no hierarchy: `mcp.write`
+  does not imply `mcp.read`.
+- Leave `offline_access` out of `RequiredScopes` and the protected-resource metadata. It is about refresh tokens, not
+  the resource.
+- Leave `SupportedProtocolVersions` unset, or clients on earlier revisions are refused.
+- Set `SetCacheable`. Without it, results are cached as `public`.
+- Delete expired OAuth session rows on a schedule. Used refresh tokens are kept until they expire so that reuse is
+  recognised.
+
 For the full walkthrough, including the exact server options the protocol
 requires, see [docs/migration/new-server.md](docs/migration/new-server.md) and
 [docs/recipes/stateless-http.md](docs/recipes/stateless-http.md).
@@ -133,7 +152,9 @@ requires, see [docs/migration/new-server.md](docs/migration/new-server.md) and
 
 By default, `oauth.Config` issues 1-hour access tokens and 30-day rotating refresh tokens. The short access-token lifetime limits the stale-token window when a client keeps sending a token that the server has already invalidated through revocation, database reset, or session cleanup.
 
-For MCP clients using OAuth-backed Streamable HTTP, the standards-based recovery signal is the `WWW-Authenticate` bearer challenge on `401 Unauthorized`. `mcp-kit` includes `resource_metadata`, `error="invalid_token"`, and `error_description` on invalid-token challenges, and publishes protected-resource metadata with `authorization_servers`, `bearer_methods_supported=["header"]`, `resource_name`, and `scopes_supported` when configured. Scope hints are reserved for `403 insufficient_scope` challenges. Use `oauth.ProtectedResourceMetadataURLFor(resourceURL)` to keep the 401 challenge and discovery documents on the same RFC 9728 path, such as `/.well-known/oauth-protected-resource/mcp` for a `/mcp` resource. Some clients, including observed Codex/rmcp versions, still only refresh proactively from their local expiry timestamp and do not refresh/retry when the server returns `401 invalid_token`; lowering the access-token lifetime reduces that stale window but does not replace client-side 401 recovery.
+For MCP clients using OAuth-backed Streamable HTTP, the standards-based recovery signal is the `WWW-Authenticate` bearer challenge on `401 Unauthorized`. `mcp-kit` includes `resource_metadata`, `error="invalid_token"`, and `error_description` on invalid-token challenges, and publishes protected-resource metadata with `authorization_servers`, `bearer_methods_supported=["header"]`, `resource_name`, and `scopes_supported` when configured. Scope hints are reserved for `403 insufficient_scope` challenges, which a token without every `RequiredScopes` entry gets. Use `oauth.ProtectedResourceMetadataURLFor(resourceURL)` to keep the 401 challenge and discovery documents on the same RFC 9728 path, such as `/.well-known/oauth-protected-resource/mcp` for a `/mcp` resource. Some clients, including observed Codex/rmcp versions, still only refresh proactively from their local expiry timestamp and do not refresh/retry when the server returns `401 invalid_token`; lowering the access-token lifetime reduces that stale window but does not replace client-side 401 recovery.
+
+A used refresh token may be repeated for 30 seconds (`storage.RefreshTokenGracePeriod`), until a token issued for it is used. This keeps clients signed in when they refresh in parallel. Any later repeat revokes every token of that sign-in. The decision is made in your `storage.Store`, so all replicas agree.
 
 ## Documentation
 
@@ -159,7 +180,7 @@ For MCP clients using OAuth-backed Streamable HTTP, the standards-based recovery
 | v0.3.0 — skills-mcp migrated to kit | ✅ Complete |
 | v0.4.0 — Vorrent migrated to kit | ✅ Complete |
 | v0.5.x — consent helpers, OAuth/PAT scope targeting, cache + discovery hardening | ✅ Complete |
-| v0.6.0 — MCP 2026-07-28 migration (modern-only, stateless, CIMD, conformance gate) | 🔄 Kit complete; consumer rollout in progress |
+| v0.6.0 — MCP 2026-07-28 migration (stateless, CIMD, conformance gate) | 🔄 Kit complete; consumer rollout in progress |
 | v1.0.0 — stable | Planned; deferred until the consumers have operated on the new wire |
 
 ## License

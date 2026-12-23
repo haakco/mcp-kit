@@ -6,8 +6,22 @@ The module is pre-1.0. Breaking API changes are allowed between minor versions a
 
 ## v0.8.0 - 2026-12-24
 
-Fixes three OAuth regressions from v0.7.0 and updates dependencies. Consumers that use the kit's OAuth provider or
-storage on v0.7.0 should upgrade. The new dependency versions change responses that clients can see.
+Fixes three OAuth regressions from v0.7.0, closes gaps against MCP 2026-07-28 and updates dependencies. Consumers that
+use the kit's OAuth provider or storage on v0.7.0 should upgrade. Read the migration notes first: some configurations no
+longer start.
+
+### Security
+
+- Reusing a refresh token now revokes every token of that sign-in, on all replicas. It used to be refused, or answered
+  from a cache in one process, while the newer tokens stayed valid. A used token may still be repeated for 30 seconds
+  (`storage.RefreshTokenGracePeriod`), until a token issued for it is used, so parallel refreshes keep a client signed
+  in. RFC 9700 asks for rotation without a grace period for public clients; this window is a deliberate exception.
+- `oauth.Bearer` enforces `RequiredScopes`. It only used them in the challenge text. An OAuth token or PAT without all of
+  them gets `403 insufficient_scope` with the scopes and the metadata URL.
+- `ExpectedAudience` is required with an `Introspector`. Without it, tokens issued for any resource were accepted.
+  `mcpkit.New` returns `oauth.ErrExpectedAudienceRequired`; `oauth.Bearer` panics with it.
+- Confidential clients must use PKCE, as public clients already had to.
+- Consent pages cannot be framed, and `consent.PageData.RedirectHost` tells the user where approval sends them.
 
 ### Fixed
 
@@ -21,6 +35,15 @@ storage on v0.7.0 should upgrade. The new dependency versions change responses t
   exchange and refresh were refused with `invalid_target`. Requested and granted resources are now stored; older rows
   use their granted audience. A resource that was not granted is still refused. A token requested with only `resource`
   also carries it as its audience, so `ExpectedAudience` accepts it.
+- Client ID Metadata Documents with extra fields are accepted, such as the one Claude Code publishes. A document without
+  `scope` may request every served scope, not only the defaults. `client_name` is now required, and a document that
+  carries a client secret is refused. Registered and stored clients without a name keep working.
+- A refused legacy `Mcp-Protocol-Version` gets `400` with JSON-RPC `-32022` and the supported versions, not plain text.
+- Errors that `mcpmw.Envelope` rewrites keep status `400`. They were sent with `200`.
+- Discovery works for an issuer with a path, such as `https://auth.example.com/tenant1`. All three well-known forms and
+  the JWKS are served.
+- Metadata advertises `authorization_response_iss_parameter_supported`; the kit already sent `iss`.
+- The kit's examples and `testkit` serve earlier MCP revisions again and stop a tool when the client closes the request.
 
 ### Changed
 
@@ -32,8 +55,8 @@ storage on v0.7.0 should upgrade. The new dependency versions change responses t
   - A refused `response_mode` returns `invalid_request`; `unsupported_response_mode` and the Go variable
     `oauth2.ErrUnsupportedResponseMode` are gone.
 - `github.com/modelcontextprotocol/go-sdk` v1.8.0 → v1.9.1:
-  - A server limited to `2026-07-28` answers a request without a protocol version, such as a legacy `initialize`, with
-    `400` and JSON-RPC `-32022`. It used to answer `200`.
+  - A server that sets `SupportedProtocolVersions` to only `2026-07-28` now refuses the `initialize` that clients on
+    earlier revisions send first, with `400` and `-32022`. Earlier kit documentation told servers to set it. Remove it.
   - Handler errors without a code are sent as `-32603` instead of `0`.
   - `prompts/get` without a required argument returns `-32602` before the prompt handler runs.
   - SSE responses carry a `:` comment after 30 seconds of silence, so slow tool calls survive idle proxies. Tune or
@@ -48,7 +71,7 @@ storage on v0.7.0 should upgrade. The new dependency versions change responses t
 
 1. Upgrade `mcp-kit`; Go raises the SDK and OAuth provider versions with it.
 2. Update tests or clients that expect `401` for `invalid_client` without Basic auth, `scope` on the redirect, JSON-RPC
-   error code `0`, `200` for a legacy `initialize`, or `float64` structured content.
+   error code `0`, or `float64` structured content.
 3. Code that uses `authelia.com/provider/oauth2` directly: a custom `Configurator` must implement several new methods,
    and `OmitRedirectScopeParam` is replaced by `IncludeRedirectScopeParam`. Consumers that pass `*oauth2.Config` need no
    change. Remove uses of `oauth2.ErrUnsupportedResponseMode`.
@@ -56,6 +79,23 @@ storage on v0.7.0 should upgrade. The new dependency versions change responses t
    provider refuses a `resource` that is not listed there.
 5. Consumers with their own provider or session store must store granted resources themselves, and must grant the
    resource as the audience if that is what their verifier checks.
+6. Remove `SupportedProtocolVersions: []string{mcpkit.ProtocolVersion}` in the same change as the upgrade. A failing
+   test that sends `initialize` shows that real clients would be refused; do not change the test to expect that.
+7. Add `PropagateRequestCancellation: true` to `mcp.StreamableHTTPOptions`.
+8. Show `PageData.RedirectHost` in your consent renderer.
+9. `RefreshReplayWindow` above 30 seconds no longer has an effect.
+10. Delete expired OAuth session rows on a schedule, because used refresh tokens now stay until they expire. No schema
+    change is needed.
+11. `oauth.ClientMetadataPolicy.DefaultScopes` is gone.
+
+What each known consumer must change:
+
+| Consumer | Required scopes | Expected audience | PKCE | Cancellation, revisions and consent |
+|---|---|---|---|---|
+| custd | Not used | Not used | Not used | Admin `/mcp`: steps 6 and 7. Tenant and knowledge servers: step 7 |
+| vorrent | Not set, no change | **Must set `ExpectedAudience` to its resource URL, or it does not start** | Own provider, already required | Steps 6 and 7 |
+| skills | Not set, no change | Already set | Confidential clients must send PKCE | Steps 6 to 10. Its replay window of 5 minutes becomes 30 seconds |
+| meridian | Not set, no change | Already set | Confidential clients must send PKCE | Steps 7, 8 and 10 |
 
 ## v0.7.0 - 2026-12-12
 
