@@ -23,8 +23,8 @@ const (
 
 // Server is an in-memory mcp-kit server for tests.
 //
-// It mirrors the kit's production guidance: MCP 2026-07-28 only, stateless
-// Streamable HTTP, explicit empty capabilities, and private caching. Tests that
+// It mirrors the kit's production guidance: MCP 2026-07-28 beside the earlier
+// revisions, stateless Streamable HTTP, explicit empty capabilities, and private caching. Tests that
 // need different transport behavior should build their own mcp.Server rather
 // than widen this fixture.
 type Server struct {
@@ -48,9 +48,8 @@ func NewServer(t testing.TB) *Server {
 	mcpServer := mcp.NewServer(
 		&mcp.Implementation{Name: ServerName, Version: ServerVersion},
 		&mcp.ServerOptions{
-			Capabilities:              &mcp.ServerCapabilities{},
-			SupportedProtocolVersions: []string{mcpkit.ProtocolVersion},
-			SetCacheable:              mcpkit.PrivateCache(mcpkit.DefaultCacheTTL),
+			Capabilities: &mcp.ServerCapabilities{},
+			SetCacheable: mcpkit.PrivateCache(mcpkit.DefaultCacheTTL),
 		},
 	)
 	mcp.AddTool(mcpServer, &mcp.Tool{
@@ -60,7 +59,7 @@ func NewServer(t testing.TB) *Server {
 
 	handler := mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return mcpServer },
-		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true},
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, PropagateRequestCancellation: true},
 	)
 
 	kit, err := mcpkit.New(mcpkit.Config{

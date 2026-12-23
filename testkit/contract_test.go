@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -143,8 +146,8 @@ func TestHeaderAndMetadataViolationsReturnProtocolErrors(t *testing.T) {
 				if err := json.Unmarshal(payload.Error.Data, &data); err != nil {
 					t.Fatalf("decode unsupported-version data %s: %v", payload.Error.Data, err)
 				}
-				if len(data.Supported) != 1 || data.Supported[0] != mcpkit.ProtocolVersion {
-					t.Fatalf("supported = %v, want [%s]", data.Supported, mcpkit.ProtocolVersion)
+				if !slices.Equal(data.Supported, mcp.SupportedProtocolVersions()) {
+					t.Fatalf("supported = %v, want %v", data.Supported, mcp.SupportedProtocolVersions())
 				}
 				if data.Requested != "2027-01-01" {
 					t.Fatalf("requested = %q, want 2027-01-01", data.Requested)
@@ -154,32 +157,132 @@ func TestHeaderAndMetadataViolationsReturnProtocolErrors(t *testing.T) {
 	}
 }
 
-func TestLegacyProtocolVersionHeaderGetsPlainTextRejection(t *testing.T) {
+func TestUnknownLegacyProtocolVersionListsSupportedVersions(t *testing.T) {
 	server := testkit.NewServer(t)
 	token := testkit.MintToken(t, "mcp.read")
 
-	// The SDK rejects a request whose Mcp-Protocol-Version header names a
-	// revision older than 2026-07-28 at the transport layer, before the
-	// JSON-RPC layer runs, and answers with text/plain:
-	//
-	//     Bad Request: Unsupported protocol version (supported versions: 2026-07-28)
-	//
-	// That is not a JSON-RPC response, so a client cannot read the supported
-	// version list and retry. Code -32022 is reserved for versions at or after
-	// 2026-07-28, which the SDK does report properly. This test pins the current
-	// behaviour so a future SDK or envelope change is visible rather than silent;
-	// see docs/lessons.md TQ-* for the open interoperability gap.
+	// The SDK refuses this in plain text, which a client cannot parse. The kit's
+	// envelope turns it into the error the specification requires.
 	wire := testkit.PostHeaders(t, server.MCPURL, token, "tools/list", nil,
-		map[string]string{"Mcp-Protocol-Version": "2025-11-25"})
+		map[string]string{"Mcp-Protocol-Version": "2024-01-01"})
 
-	if wire.StatusCode != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400", wire.StatusCode)
+	var payload struct {
+		Error struct {
+			Code int `json:"code"`
+			Data struct {
+				Supported []string `json:"supported"`
+				Requested string   `json:"requested"`
+			} `json:"data"`
+		} `json:"error"`
 	}
-	if contentType := wire.Header.Get("Content-Type"); !strings.HasPrefix(contentType, "text/plain") {
-		t.Fatalf("Content-Type = %q, want text/plain while the gap is open", contentType)
+	if err := json.Unmarshal(wire.JSON(), &payload); err != nil {
+		t.Fatalf("decode %s: %v", wire.Body, err)
 	}
-	if !strings.Contains(string(wire.Body), "Unsupported protocol version") {
-		t.Fatalf("body = %q, want an unsupported-version message", wire.Body)
+	if wire.StatusCode != http.StatusBadRequest || payload.Error.Code != -32022 || payload.Error.Data.Requested != "2024-01-01" {
+		t.Fatalf("status = %d, error = %+v, want 400 with -32022", wire.StatusCode, payload.Error)
+	}
+	if !slices.Equal(payload.Error.Data.Supported, mcp.SupportedProtocolVersions()) {
+		t.Fatalf("supported = %v, want %v", payload.Error.Data.Supported, mcp.SupportedProtocolVersions())
+	}
+}
+
+// Clients on earlier revisions open with initialize and send no 2026-07-28
+// headers or metadata.
+func TestClientsOnEarlierRevisionsAreServed(t *testing.T) {
+	server := testkit.NewServer(t)
+	token := testkit.MintToken(t, "mcp.read")
+
+	for _, version := range mcp.SupportedProtocolVersions() {
+		if version >= mcpkit.ProtocolVersion {
+			continue
+		}
+		t.Run(version, func(t *testing.T) {
+			status, body := postLegacy(t, server.MCPURL, token, "", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{`+
+				`"protocolVersion":"`+version+`","capabilities":{},"clientInfo":{"name":"legacy","version":"1"}}}`)
+			if status != http.StatusOK || !strings.Contains(body, `"protocolVersion":"`+version+`"`) {
+				t.Fatalf("initialize = %d %s, want 200 with %s", status, body, version)
+			}
+			if status, body = postLegacy(t, server.MCPURL, token, version, `{"jsonrpc":"2.0","method":"notifications/initialized"}`); status != http.StatusAccepted {
+				t.Fatalf("initialized = %d %s, want 202", status, body)
+			}
+			status, body = postLegacy(t, server.MCPURL, token, version, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+			if status != http.StatusOK || !strings.Contains(body, testkit.HelloTool) {
+				t.Fatalf("tools/list = %d %s, want 200 with %s", status, body, testkit.HelloTool)
+			}
+		})
+	}
+}
+
+func postLegacy(t *testing.T, mcpURL, token, version, body string) (int, string) {
+	t.Helper()
+
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, mcpURL, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	if version != "" {
+		request.Header.Set("Mcp-Protocol-Version", version)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("POST %s: %v", mcpURL, err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	return response.StatusCode, string(raw)
+}
+
+func TestClosingTheRequestCancelsTheTool(t *testing.T) {
+	server := testkit.NewServer(t)
+	token := testkit.MintToken(t, "mcp.read")
+	started, cancelled := make(chan struct{}), make(chan struct{})
+	server.MCP.AddTool(&mcp.Tool{Name: "wait", InputSchema: map[string]any{"type": "object"}},
+		func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			close(started)
+			select {
+			case <-ctx.Done():
+				close(cancelled)
+			case <-time.After(5 * time.Second):
+			}
+			return &mcp.CallToolResult{}, nil
+		})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.MCPURL, strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wait","arguments":{},"_meta":{`+
+			`"io.modelcontextprotocol/protocolVersion":"`+mcpkit.ProtocolVersion+`","io.modelcontextprotocol/clientCapabilities":{}}}}`))
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	for name, value := range map[string]string{
+		"Authorization": "Bearer " + token, "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+		"Mcp-Protocol-Version": mcpkit.ProtocolVersion, "Mcp-Method": "tools/call", "Mcp-Name": "wait",
+	} {
+		request.Header.Set(name, value)
+	}
+	go func() {
+		if response, err := http.DefaultClient.Do(request); err == nil {
+			_ = response.Body.Close()
+		}
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("tool did not start")
+	}
+	cancel()
+	select {
+	case <-cancelled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("tool context was not cancelled when the client closed the request")
 	}
 }
 

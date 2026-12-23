@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/haakco/mcp-kit/mcpkit"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/haakco/mcp-kit/testkit"
 )
 
@@ -29,8 +31,8 @@ func TestMinimalServerDiscoveryAndToolsList(t *testing.T) {
 
 	// MCP 2026-07-28 has no initialize handshake: discovery is the first request.
 	discover := testkit.DiscoverURL(t, mcpURL, "example-token")
-	if len(discover.SupportedVersions) != 1 || discover.SupportedVersions[0] != mcpkit.ProtocolVersion {
-		t.Fatalf("supportedVersions = %v, want [%s]", discover.SupportedVersions, mcpkit.ProtocolVersion)
+	if !slices.Equal(discover.SupportedVersions, mcp.SupportedProtocolVersions()) {
+		t.Fatalf("supportedVersions = %v, want every revision the SDK serves", discover.SupportedVersions)
 	}
 
 	registered := testkit.ListToolsURL(t, mcpURL, "example-token")
