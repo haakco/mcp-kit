@@ -1,8 +1,10 @@
 package storage_test
 
 import (
+	"context"
 	"errors"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
@@ -133,6 +135,45 @@ func TestStorageRefreshTokenRotation(t *testing.T) {
 	}
 	if _, err := store.GetRefreshTokenSession(t.Context(), "refresh-new", &oidcsession.DefaultSession{}); err != nil {
 		t.Fatalf("replacement refresh lookup error = %v", err)
+	}
+}
+
+// insertOnlyStore refuses to save a row twice, as a unique index does. Its first
+// refresh token stays active until both replicas have read it.
+type insertOnlyStore struct {
+	*storage.MemoryStore
+	readers sync.WaitGroup
+}
+
+func (s *insertOnlyStore) SaveSession(ctx context.Context, row storage.Session) error {
+	if _, err := s.GetSession(ctx, row.Type, row.Signature); err == nil {
+		return errors.New("duplicate key")
+	}
+	return s.MemoryStore.SaveSession(ctx, row)
+}
+
+func (s *insertOnlyStore) SetSessionActive(ctx context.Context, sessionType, signature string, active bool) error {
+	s.readers.Done()
+	s.readers.Wait()
+	return s.MemoryStore.SetSessionActive(ctx, sessionType, signature, active)
+}
+
+func TestStorageRotatesOnceForParallelReplicas(t *testing.T) {
+	memory := &insertOnlyStore{MemoryStore: newTestMemoryStore(t)}
+	memory.readers.Add(2)
+	requester := newRequester("refresh-request", "refresh-subject", "openid", "skills.read")
+	if err := storage.New(memory).CreateRefreshTokenSession(t.Context(), "refresh", "access", requester); err != nil {
+		t.Fatalf("CreateRefreshTokenSession() error = %v", err)
+	}
+
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { results <- storage.New(memory).RotateRefreshToken(t.Context(), requester.GetID(), "refresh") }()
+	}
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Errorf("RotateRefreshToken() error = %v, want both to succeed", err)
+		}
 	}
 }
 
