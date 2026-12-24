@@ -1,14 +1,16 @@
 package oauth
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/haakco/mcp-kit/oauth/storage"
@@ -27,7 +29,8 @@ type ClientIDMetadataConfig struct {
 	Disabled bool
 
 	// HTTPClient overrides the bounded fetch client. When set, the caller owns
-	// SSRF protection, timeouts, and redirect policy.
+	// SSRF protection and redirect policy. A client without a Timeout gets the
+	// default one.
 	HTTPClient *http.Client
 
 	// AllowLoopback permits plain-HTTP client IDs on loopback for local
@@ -35,17 +38,21 @@ type ClientIDMetadataConfig struct {
 	// production.
 	AllowLoopback bool
 
-	// CacheTTL bounds how long a document is reused. Defaults to
-	// DefaultClientMetadataCacheTTL.
+	// CacheTTL is how long a document without an HTTP cache lifetime is used
+	// before it is fetched again. Defaults to DefaultClientMetadataCacheTTL. A
+	// lifetime from the document's host is kept between 5 minutes and 24 hours.
 	CacheTTL time.Duration
 }
 
-// supportedMetadataGrantTypes are the grant types a metadata document may
-// request. Anything else would widen the client's reach beyond MCP's needs.
-var supportedMetadataGrantTypes = map[string]struct{}{
-	"authorization_code": {},
-	"refresh_token":      {},
-}
+const grantTypeAuthorizationCode = "authorization_code"
+
+// supportedMetadataGrantTypes are the grant types a resolved client may hold.
+// Anything else would widen the client's reach beyond MCP's needs.
+var supportedMetadataGrantTypes = []string{grantTypeAuthorizationCode, "refresh_token"}
+
+// errMetadataUnavailable reports that a document's host could not answer for
+// now. It says nothing about the document, so the last good copy stays usable.
+var errMetadataUnavailable = errors.New("client metadata: document temporarily unavailable")
 
 // supportedMetadataResponseTypes are the response types a metadata document may request.
 var supportedMetadataResponseTypes = map[string]struct{}{
@@ -62,15 +69,16 @@ var supportedMetadataApplicationTypes = map[string]struct{}{
 // Metadata Document may carry that affects authorization. Other fields are
 // ignored, as RFC 7591 requires.
 type clientMetadataDocument struct {
-	ClientID                string   `json:"client_id"`
-	ClientName              string   `json:"client_name"`
-	RedirectURIs            []string `json:"redirect_uris"`
-	GrantTypes              []string `json:"grant_types"`
-	ResponseTypes           []string `json:"response_types"`
-	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
-	Scope                   string   `json:"scope"`
-	ApplicationType         string   `json:"application_type"`
-	LogoURI                 string   `json:"logo_uri"`
+	ClientID                 string   `json:"client_id"`
+	ClientName               string   `json:"client_name"`
+	RedirectURIs             []string `json:"redirect_uris"`
+	GrantTypes               []string `json:"grant_types"`
+	ResponseTypes            []string `json:"response_types"`
+	TokenEndpointAuthMethod  string   `json:"token_endpoint_auth_method"`
+	TokenEndpointAuthMethods []string `json:"token_endpoint_auth_methods_supported"`
+	Scope                    string   `json:"scope"`
+	ApplicationType          string   `json:"application_type"`
+	LogoURI                  string   `json:"logo_uri"`
 
 	// A public document cannot hold a secret, so either field refuses it.
 	ClientSecret          json.RawMessage `json:"client_secret"`
@@ -102,19 +110,20 @@ type ClientIDMetadataFetcher struct {
 	allowed       map[string]struct{}
 	now           func() time.Time
 
-	mu    sync.Mutex
-	cache map[string]cachedMetadataDocument
-}
-
-type cachedMetadataDocument struct {
-	client    storage.Client
-	expiresAt time.Time
+	cache   *clientMetadataCache
+	fetches *sharedMetadataFetches
 }
 
 // NewClientIDMetadataFetcher builds a fetcher bounded by policy.
 func NewClientIDMetadataFetcher(cfg ClientIDMetadataConfig, policy ClientMetadataPolicy, now func() time.Time) *ClientIDMetadataFetcher {
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = newClientMetadataHTTPClient(cfg.AllowLoopback)
+	}
+	if cfg.HTTPClient.Timeout <= 0 {
+		// A caller without a deadline would otherwise wait for a hung host forever.
+		bounded := *cfg.HTTPClient
+		bounded.Timeout = clientMetadataFetchTimeout
+		cfg.HTTPClient = &bounded
 	}
 	if cfg.CacheTTL <= 0 {
 		cfg.CacheTTL = DefaultClientMetadataCacheTTL
@@ -130,7 +139,8 @@ func NewClientIDMetadataFetcher(cfg ClientIDMetadataConfig, policy ClientMetadat
 		allowedScopes: append([]string{}, policy.AllowedScopes...),
 		allowed:       scopeSet(policy.AllowedScopes),
 		now:           now,
-		cache:         map[string]cachedMetadataDocument{},
+		cache:         newClientMetadataCache(now),
+		fetches:       newSharedMetadataFetches(),
 	}
 }
 
@@ -144,20 +154,56 @@ func (f *ClientIDMetadataFetcher) ResolveClient(ctx context.Context, clientID st
 		return storage.Client{}, storage.ErrNotAClientMetadataURL
 	}
 
-	if client, ok := f.cached(clientID); ok {
+	if client, ok := f.cache.fresh(clientID); ok {
 		return client, nil
 	}
 
-	document, cacheTTL, err := f.fetch(ctx, clientID)
+	return f.fetches.do(ctx, clientID, f.refresh)
+}
+
+// refresh fetches the document again. During an outage it falls back to the
+// last good copy; any other failure withdraws that copy.
+func (f *ClientIDMetadataFetcher) refresh(ctx context.Context, clientID string) (storage.Client, error) {
+	// Another fetch may have finished between the caller's lookup and this one.
+	if client, ok := f.cache.fresh(clientID); ok {
+		return client, nil
+	}
+
+	// Kept here, because other documents may push it out of the cache meanwhile.
+	lastGood, hasLastGood := f.cache.lastGood(clientID)
+	fetchContext := ctx
+	if hasLastGood {
+		var cancel context.CancelFunc
+		fetchContext, cancel = context.WithTimeout(ctx, clientMetadataRefetchTimeout)
+		defer cancel()
+	}
+
+	client, lifetime, err := f.load(fetchContext, clientID)
+	switch {
+	case ctx.Err() != nil:
+		// Every caller left, so the result says nothing about the document's host.
+		return storage.Client{}, ctx.Err()
+	case err == nil:
+		f.cache.store(clientID, client, lifetime)
+		return client, nil
+	case errors.Is(err, errMetadataUnavailable):
+		if hasLastGood {
+			f.cache.reuse(clientID, lastGood)
+			return lastGood.client, nil
+		}
+	default:
+		f.cache.remove(clientID)
+	}
+	return storage.Client{}, err
+}
+
+func (f *ClientIDMetadataFetcher) load(ctx context.Context, clientID string) (storage.Client, time.Duration, error) {
+	document, lifetime, err := f.fetch(ctx, clientID)
 	if err != nil {
-		return storage.Client{}, err
+		return storage.Client{}, 0, err
 	}
 	client, err := f.clientFromDocument(clientID, document)
-	if err != nil {
-		return storage.Client{}, err
-	}
-	f.store(clientID, client, cacheTTL)
-	return client, nil
+	return client, lifetime, err
 }
 
 // clientMetadataURLString parses rawURL and reports whether it is an acceptable
@@ -208,22 +254,41 @@ func (f *ClientIDMetadataFetcher) fetch(ctx context.Context, clientID string) (c
 	request.Header.Set("Accept", "application/json")
 
 	response, err := f.client.Do(request)
-	if err != nil {
+	if errors.Is(err, errBlockedTarget) {
 		return clientMetadataDocument{}, 0, fmt.Errorf("client metadata: fetch %s: %w", clientID, err)
+	}
+	if err != nil {
+		return clientMetadataDocument{}, 0, fmt.Errorf("%w: fetch %s: %w", errMetadataUnavailable, clientID, err)
 	}
 	defer func() { _ = response.Body.Close() }()
 
+	if isTemporaryMetadataStatus(response.StatusCode) {
+		return clientMetadataDocument{}, 0, fmt.Errorf("%w: %s returned status %d", errMetadataUnavailable, clientID, response.StatusCode)
+	}
 	if response.StatusCode != http.StatusOK {
 		return clientMetadataDocument{}, 0, fmt.Errorf("client metadata: %s returned status %d", clientID, response.StatusCode)
 	}
 
-	limited := http.MaxBytesReader(nil, response.Body, clientMetadataMaxBytes)
+	body, err := io.ReadAll(http.MaxBytesReader(nil, response.Body, clientMetadataMaxBytes))
+	var tooLarge *http.MaxBytesError
+	if err != nil && !errors.As(err, &tooLarge) {
+		return clientMetadataDocument{}, 0, fmt.Errorf("%w: read %s: %w", errMetadataUnavailable, clientID, err)
+	}
+	if err != nil {
+		return clientMetadataDocument{}, 0, fmt.Errorf("client metadata: read %s: %w", clientID, err)
+	}
 	var document clientMetadataDocument
-	if err := json.NewDecoder(limited).Decode(&document); err != nil {
+	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&document); err != nil {
 		return clientMetadataDocument{}, 0, fmt.Errorf("client metadata: decode %s: %w", clientID, err)
 	}
 
 	return document, cacheLifetime(response.Header, f.cacheTTL, f.now()), nil
+}
+
+// isTemporaryMetadataStatus reports a status that describes the host, not the
+// document. 403 is included because bot protection answers with it.
+func isTemporaryMetadataStatus(status int) bool {
+	return status == http.StatusForbidden || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
 }
 
 func (f *ClientIDMetadataFetcher) clientFromDocument(clientID string, document clientMetadataDocument) (storage.Client, error) {
@@ -250,7 +315,8 @@ func (f *ClientIDMetadataFetcher) clientFromDocument(clientID string, document c
 			return storage.Client{}, fmt.Errorf("client metadata: %w", err)
 		}
 	}
-	if err := validateMetadataGrantTypes(document.GrantTypes); err != nil {
+	grantTypes, err := metadataGrantTypes(document.GrantTypes)
+	if err != nil {
 		return storage.Client{}, err
 	}
 	if err := validateMetadataResponseTypes(document.ResponseTypes); err != nil {
@@ -259,7 +325,7 @@ func (f *ClientIDMetadataFetcher) clientFromDocument(clientID string, document c
 	if err := validateMetadataApplicationType(document.ApplicationType); err != nil {
 		return storage.Client{}, err
 	}
-	if err := validateMetadataAuthMethod(document.TokenEndpointAuthMethod); err != nil {
+	if err := validateMetadataAuthMethod(document.TokenEndpointAuthMethod, document.TokenEndpointAuthMethods); err != nil {
 		return storage.Client{}, err
 	}
 	if err := validateLogoURI(document.LogoURI); err != nil {
@@ -274,10 +340,6 @@ func (f *ClientIDMetadataFetcher) clientFromDocument(clientID string, document c
 		return storage.Client{}, fmt.Errorf("client metadata: %w", err)
 	}
 
-	grantTypes := document.GrantTypes
-	if len(grantTypes) == 0 {
-		grantTypes = []string{"authorization_code", "refresh_token"}
-	}
 	responseTypes := document.ResponseTypes
 	if len(responseTypes) == 0 {
 		responseTypes = []string{"code"}
@@ -304,13 +366,23 @@ func (f *ClientIDMetadataFetcher) audienceArguments() []string {
 	return []string{f.audience}
 }
 
-func validateMetadataGrantTypes(grantTypes []string) error {
-	for _, grantType := range grantTypes {
-		if _, ok := supportedMetadataGrantTypes[grantType]; !ok {
-			return fmt.Errorf("client metadata: grant type %q is not supported", grantType)
+// metadataGrantTypes returns the supported grant types a document claims. Others
+// are ignored, because clients list grants they use with other servers. A
+// document without a list gets every supported grant type.
+func metadataGrantTypes(claimed []string) ([]string, error) {
+	if len(claimed) == 0 {
+		return slices.Clone(supportedMetadataGrantTypes), nil
+	}
+	if !slices.Contains(claimed, grantTypeAuthorizationCode) {
+		return nil, fmt.Errorf("client metadata: grant_types must include %s", grantTypeAuthorizationCode)
+	}
+	granted := make([]string, 0, len(supportedMetadataGrantTypes))
+	for _, grantType := range supportedMetadataGrantTypes {
+		if slices.Contains(claimed, grantType) {
+			granted = append(granted, grantType)
 		}
 	}
-	return nil
+	return granted, nil
 }
 
 func validateMetadataResponseTypes(responseTypes []string) error {
@@ -335,89 +407,39 @@ func validateMetadataApplicationType(applicationType string) error {
 	return nil
 }
 
-// validateMetadataAuthMethod rejects confidential-client methods. A metadata
-// document is public by construction: anyone can fetch it, so it cannot carry a
-// secret.
-func validateMetadataAuthMethod(method string) error {
-	switch method {
-	case "", authMethodNone:
+// validateMetadataAuthMethod accepts a document that offers "none", as its
+// method or in its list of supported methods. Anyone can fetch the document, so
+// it cannot carry a secret, and the kit does not verify signed client assertions.
+func validateMetadataAuthMethod(method string, supported []string) error {
+	unspecified := method == "" && len(supported) == 0
+	if unspecified || method == authMethodNone || slices.Contains(supported, authMethodNone) {
 		return nil
-	default:
-		return fmt.Errorf("client metadata: token_endpoint_auth_method %q requires a client secret, which a public document cannot hold", method)
 	}
+	return fmt.Errorf(
+		"client metadata: token_endpoint_auth_method %q is not supported: a public document cannot hold a client secret, so it must offer %q",
+		method, authMethodNone)
 }
 
-// cacheLifetime honours the response's HTTP cache lifetime when present.
+// cacheLifetime honours the response's HTTP cache lifetime when present, but
+// never below clientMetadataMinLifetime.
 func cacheLifetime(header http.Header, fallback time.Duration, now time.Time) time.Duration {
 	cacheControl := strings.ToLower(header.Get("Cache-Control"))
 	if strings.Contains(cacheControl, "no-store") || strings.Contains(cacheControl, "no-cache") {
-		return 0
+		return clientMetadataMinLifetime
 	}
 	for directive := range strings.SplitSeq(cacheControl, ",") {
 		value, ok := strings.CutPrefix(strings.TrimSpace(directive), "max-age=")
 		if !ok {
 			continue
 		}
-		seconds, err := time.ParseDuration(value + "s")
+		lifetime, err := time.ParseDuration(value + "s")
 		if err != nil {
 			return fallback
 		}
-		if seconds < 0 {
-			return 0
-		}
-		return seconds
+		return max(lifetime, clientMetadataMinLifetime)
 	}
 	if expires, err := http.ParseTime(header.Get("Expires")); err == nil {
-		if lifetime := expires.Sub(now); lifetime > 0 {
-			return lifetime
-		}
-		return 0
+		return max(expires.Sub(now), clientMetadataMinLifetime)
 	}
 	return fallback
-}
-
-func (f *ClientIDMetadataFetcher) cached(clientID string) (storage.Client, bool) {
-	if f.cacheTTL <= 0 {
-		return storage.Client{}, false
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	entry, ok := f.cache[clientID]
-	if !ok {
-		return storage.Client{}, false
-	}
-	if !entry.expiresAt.After(f.now()) {
-		delete(f.cache, clientID)
-		return storage.Client{}, false
-	}
-	return entry.client, true
-}
-
-func (f *ClientIDMetadataFetcher) store(clientID string, client storage.Client, lifetime time.Duration) {
-	if lifetime <= 0 {
-		return
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	if len(f.cache) >= clientMetadataMaxCacheItems {
-		f.evictExpiredLocked()
-	}
-	if len(f.cache) >= clientMetadataMaxCacheItems {
-		for key := range f.cache {
-			delete(f.cache, key)
-			break
-		}
-	}
-	f.cache[clientID] = cachedMetadataDocument{client: client, expiresAt: f.now().Add(lifetime)}
-}
-
-func (f *ClientIDMetadataFetcher) evictExpiredLocked() {
-	now := f.now()
-	for key, entry := range f.cache {
-		if !entry.expiresAt.After(now) {
-			delete(f.cache, key)
-		}
-	}
 }

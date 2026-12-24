@@ -33,6 +33,8 @@ and raises the Go floor to 1.27.
 8. **CIMD.** Metadata documents are resolved by default. If Skills must stay registration-only, set
    `oauth.ClientIDMetadata.Disabled` and `oidc.DiscoveryConfig.ClientIDMetadataDocumentSupported = false` together, so
    discovery does not advertise a mechanism the server refuses.
+   From `v0.8.2`, pass `provider.ClientMetadataResolver()` to `server.WithClientMetadataResolver` in
+   `internal/bootstrap/auth.go` instead of a second fetcher, so that approving a sign-in survives an outage too.
 
 ### Rollout order
 

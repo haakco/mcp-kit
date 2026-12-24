@@ -218,11 +218,11 @@ func TestClientIDMetadataRejectsInvalidDocuments(t *testing.T) {
 			wantErr: "fragment",
 		},
 		{
-			name: "unsupported grant type",
+			name: "no authorization_code grant",
 			body: fmt.Sprintf(
-				`{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"],"grant_types":["client_credentials"]}`,
+				`{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"],"grant_types":["client_credentials","refresh_token"]}`,
 				metadata.clientID()),
-			wantErr: "grant type",
+			wantErr: "authorization_code",
 		},
 		{
 			name: "unsupported response type",
@@ -244,6 +244,22 @@ func TestClientIDMetadataRejectsInvalidDocuments(t *testing.T) {
 				`{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"],"token_endpoint_auth_method":"client_secret_basic"}`,
 				metadata.clientID()),
 			wantErr: "client secret",
+		},
+		{
+			name: "auth method and list without none",
+			body: fmt.Sprintf(
+				`{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"],`+
+					`"token_endpoint_auth_method":"private_key_jwt","token_endpoint_auth_methods_supported":["private_key_jwt"]}`,
+				metadata.clientID()),
+			wantErr: "token_endpoint_auth_method",
+		},
+		{
+			name: "auth method list without none",
+			body: fmt.Sprintf(
+				`{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"],`+
+					`"token_endpoint_auth_methods_supported":["private_key_jwt"]}`,
+				metadata.clientID()),
+			wantErr: "token_endpoint_auth_method",
 		},
 		{
 			name: "scope outside the server policy",
@@ -284,7 +300,7 @@ func TestClientIDMetadataRejectsInvalidDocuments(t *testing.T) {
 		{
 			name:    "oversized document",
 			body:    fmt.Sprintf(`{"client_id":%q,"client_name":%q}`, metadata.clientID(), strings.Repeat("a", 128<<10)),
-			wantErr: "decode",
+			wantErr: "too large",
 		},
 	}
 
@@ -328,39 +344,27 @@ func TestClientIDMetadataCachesDocuments(t *testing.T) {
 	}
 }
 
-func TestClientIDMetadataHonoursCacheControlHeaders(t *testing.T) {
-	tests := []struct {
-		name       string
-		header     map[string]string
-		wantSecond int32
-	}{
-		{
-			name:       "no-store refetches every time",
-			header:     map[string]string{"Cache-Control": "no-store"},
-			wantSecond: 2,
-		},
-		{
-			name:       "max-age caches",
-			header:     map[string]string{"Cache-Control": "max-age=300"},
-			wantSecond: 1,
-		},
+func TestClientIDMetadataIgnoresUnsupportedGrantTypes(t *testing.T) {
+	metadata := newMetadataServer(t)
+	metadata.body = fmt.Sprintf(`{
+		"client_id": %q,
+		"client_name": "x",
+		"redirect_uris": ["http://127.0.0.1:8765/callback"],
+		"grant_types": [
+			"client_credentials",
+			"urn:ietf:params:oauth:grant-type:jwt-bearer",
+			"urn:ietf:params:oauth:grant-type:device_code",
+			"authorization_code"
+		]
+	}`, metadata.clientID())
+
+	client, err := newTestFetcher(t, oauth.ClientIDMetadataConfig{}, nil).ResolveClient(t.Context(), metadata.clientID())
+	if err != nil {
+		t.Fatalf("ResolveClient: %v", err)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			metadata := newMetadataServer(t)
-			metadata.header = tt.header
-			fetcher := newTestFetcher(t, oauth.ClientIDMetadataConfig{}, nil)
-
-			for range 2 {
-				if _, err := fetcher.ResolveClient(t.Context(), metadata.clientID()); err != nil {
-					t.Fatalf("ResolveClient: %v", err)
-				}
-			}
-			if hits := metadata.hits.Load(); hits != tt.wantSecond {
-				t.Fatalf("HTTP hits = %d, want %d", hits, tt.wantSecond)
-			}
-		})
+	// refresh_token was not claimed, so it is not added.
+	if got := strings.Join(client.GrantTypes, " "); got != "authorization_code" {
+		t.Fatalf("grant types = %q, want only authorization_code", got)
 	}
 }
 
@@ -528,17 +532,18 @@ func TestProviderResolvesMetadataClientByDefault(t *testing.T) {
 	}
 }
 
+const metadataCodeVerifier = "test-code-verifier-1234567890-must-be-at-least-43-characters-long"
+
 // metadataAuthorizeURL builds a PKCE authorize request whose client_id is a
 // Client ID Metadata Document URL.
 func metadataAuthorizeURL(baseURL string, clientID string) string {
-	const verifier = "test-code-verifier-1234567890-must-be-at-least-43-characters-long"
 	return baseURL + "/oauth/authorize?" + url.Values{
 		"client_id":             {clientID},
 		"redirect_uri":          {"http://127.0.0.1:8765/callback"},
 		"response_type":         {"code"},
 		"scope":                 {"mcp.read"},
 		"state":                 {"state-123456"},
-		"code_challenge":        {pkceChallenge(verifier)},
+		"code_challenge":        {pkceChallenge(metadataCodeVerifier)},
 		"code_challenge_method": {"S256"},
 	}.Encode()
 }

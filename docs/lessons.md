@@ -179,13 +179,22 @@ implementation needs, at minimum:
 - bounded time and response size;
 - no credentials or fragment in the URL, and a non-root path;
 - a scope claim intersected with what the server serves, so a document cannot widen its own access;
-- unknown fields ignored. Claude Code publishes `client_uri` and no `scope`, and must be able to sign in.
+- unknown fields ignored. Claude Code publishes `client_uri` and no `scope`, and must be able to sign in;
+- unsupported grant types and sign-in methods ignored, not refused, when a supported one is also listed. claude.ai,
+  ChatGPT and VS Code list some. The resolved client must hold only the supported ones;
+- the last good copy reused while the host is failing. The client is resolved on every token introspection, so
+  otherwise a `403` from the host's bot protection signs its users out. Drop the copy when the document is withdrawn,
+  no longer valid, or served from a blocked address;
+- a bounded cache that keeps the documents in use, because unauthenticated callers can add to it;
+- a fetch that ends when nobody waits for it, because unauthenticated callers can start one and leave. Do not count it
+  as an outage, or repeated abandoned requests keep a withdrawn document in use.
 
 Correct alternatives include a single well-tested implementation reused by every server in the fleet, or a validated
 third-party client. A hand-rolled fetch that skips the resolution check is an SSRF hole reachable by anyone who can
 start an authorization flow.
 
-`oauth.ClientIDMetadataFetcher` is the kit's implementation, and `oauth/cimd_test.go` covers each bound above.
+`oauth.ClientIDMetadataFetcher` is the kit's implementation, and the `oauth/cimd_*test.go` files cover each bound above.
+`oauth/testdata/client_metadata/` holds documents that real clients publish.
 
 ### OG-12 - Authorization responses need `iss`
 

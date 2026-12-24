@@ -4,6 +4,39 @@ All notable changes to `mcp-kit` are documented here.
 
 The module is pre-1.0. Breaking API changes are allowed between minor versions and must include migration notes.
 
+## v0.8.2 - 2026-12-24
+
+Sign-in with Client ID Metadata Documents works for claude.ai, ChatGPT and VS Code, and survives an outage at the
+document's host. No migration is needed, unless your server builds its own `ClientIDMetadataFetcher` (see Added).
+
+### Fixed
+
+- A metadata document may list grant types that the kit does not support, as those of claude.ai, ChatGPT and VS Code
+  do. They are ignored, and the client gets only `authorization_code` and `refresh_token`. A list without
+  `authorization_code` is still refused.
+- A document whose `token_endpoint_auth_methods_supported` includes `none` is accepted as a public client, whatever its
+  `token_endpoint_auth_method` says. ChatGPT names `private_key_jwt` there. A document that offers only other methods is
+  refused, including one that has the list but no `token_endpoint_auth_method`.
+- An outage at a document's host no longer signs its users out. After a network error, `403`, `429` or `5xx`, the last
+  good copy is used for up to 24 hours from its last successful fetch, with one new attempt a minute. After any other
+  failure, such as `404`, `410`, a blocked address or a document that is no longer valid, the copy is dropped. Copies
+  are held in memory, so a restarted server needs the host to answer once.
+
+### Added
+
+- `oauth.Provider.ClientMetadataResolver()` returns the resolver the provider uses, or nil when metadata documents are
+  disabled. A server that also looks up clients itself, for example to record consent, should use it in place of a
+  second `ClientIDMetadataFetcher`. A second one has its own cache, so approving a sign-in can fail during an outage.
+
+### Changed
+
+- A document is kept for at least 5 minutes, even with `no-store` or `max-age=0`, and fetched again after at most 24
+  hours. `ClientIDMetadataConfig.CacheTTL` still sets the time for documents without a cache lifetime.
+- The cache still holds 256 documents. When it is full, the least recently used one is removed, not a random one.
+- Simultaneous lookups of one document share a single fetch, which ends when the last caller leaves.
+- A `ClientIDMetadataConfig.HTTPClient` without a `Timeout` gets one of 5 seconds. When a last good copy exists, a fetch
+  is limited to 2 seconds before that copy is used.
+
 ## v0.8.1 - 2026-12-24
 
 ### Security

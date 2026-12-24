@@ -34,6 +34,7 @@ type Provider struct {
 	replayWindow  time.Duration
 	now           func() time.Time
 	replayCache   *refreshReplayCache
+	documents     storage.ClientMetadataResolver
 	// refreshTokenUsable asks shared storage whether a refresh token may still be
 	// presented.
 	refreshTokenUsable func(ctx context.Context, token string) bool
@@ -65,7 +66,8 @@ func New(cfg Config) (*Provider, error) {
 		OpenIDConnectTokenStrategy: compose.NewOpenIDConnectStrategy(nil, jwtStrategy, oauthConfig),
 		Strategy:                   jwtStrategy,
 	}
-	oauthStorage := newOAuthStorage(cfg)
+	documents := newClientMetadataResolver(cfg)
+	oauthStorage := storage.New(cfg.Store).WithClock(cfg.Now).WithClientMetadataResolver(documents)
 	oauthProvider := compose.Compose(
 		oauthConfig,
 		oauthStorage,
@@ -91,6 +93,7 @@ func New(cfg Config) (*Provider, error) {
 		replayWindow:  cfg.RefreshReplayWindow,
 		now:           cfg.Now,
 		replayCache:   newRefreshReplayCache(),
+		documents:     documents,
 		refreshTokenUsable: func(ctx context.Context, token string) bool {
 			_, err := oauthStorage.GetRefreshTokenSession(ctx, strategy.RefreshTokenSignature(ctx, token), nil)
 			return err == nil
@@ -141,14 +144,18 @@ func (*keyManagerIssuer) GetIssuerDecryptionAlgValues(context.Context) []string 
 	return nil
 }
 
-// newOAuthStorage builds the Fosite storage adapter, attaching the Client ID
-// Metadata Document resolver unless the consumer disabled it.
-func newOAuthStorage(cfg Config) *storage.Storage {
-	adapter := storage.New(cfg.Store).WithClock(cfg.Now)
+// ClientMetadataResolver returns the resolver the provider uses for Client ID
+// Metadata Documents, or nil when they are disabled. Use it for your own lookups,
+// such as recording consent, so that they share its cache during an outage.
+func (p *Provider) ClientMetadataResolver() storage.ClientMetadataResolver {
+	return p.documents
+}
+
+func newClientMetadataResolver(cfg Config) storage.ClientMetadataResolver {
 	if cfg.ClientIDMetadata.Disabled {
-		return adapter
+		return nil
 	}
-	fetcher := NewClientIDMetadataFetcher(
+	return NewClientIDMetadataFetcher(
 		cfg.ClientIDMetadata,
 		ClientMetadataPolicy{
 			Audience:      cfg.Audience,
@@ -156,7 +163,6 @@ func newOAuthStorage(cfg Config) *storage.Storage {
 		},
 		cfg.Now,
 	)
-	return adapter.WithClientMetadataResolver(fetcher)
 }
 
 // RegisterHandler returns the dynamic client registration handler.
