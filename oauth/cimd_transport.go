@@ -17,10 +17,12 @@ import (
 var errBlockedTarget = errors.New("client metadata: blocked network target")
 
 const (
-	clientMetadataFetchTimeout  = 5 * time.Second
-	clientMetadataMaxBytes      = 64 << 10
-	clientMetadataDialTimeout   = 5 * time.Second
-	clientMetadataMaxCacheItems = 256
+	clientMetadataFetchTimeout = 5 * time.Second
+	// clientMetadataRefetchTimeout applies when a last good copy can stand in for
+	// a hung host, so that callers get it before their own deadline.
+	clientMetadataRefetchTimeout = 2 * time.Second
+	clientMetadataMaxBytes       = 64 << 10
+	clientMetadataDialTimeout    = 5 * time.Second
 )
 
 // newClientMetadataHTTPClient returns an HTTP client for fetching client

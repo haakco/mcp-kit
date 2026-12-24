@@ -563,3 +563,4 @@ The skills get the universal content. The kit gets the Go implementation. Larave
 | 2026-05-01 | RS256-signed JWTs, not opaque tokens | Both reference servers; key rotation works cleanly with JWS |
 | 2026-05-01 | Skills-mcp migrates first (largest delta) | Most of the OAuth gravity originates there; proves the kit against a complex consumer |
 | 2026-05-01 | Cycle methodology in skills + kit docs (universal); kit code Go-only | HaakCo runs MCP servers in non-Go languages too (Laravel) |
+| 2026-12-24 | Use the last good client metadata document for up to 24 hours while its host is failing | Clients are resolved on every token introspection, so an outage there signed users out. The cost is that a client withdrawn during an outage stays accepted until its host answers |

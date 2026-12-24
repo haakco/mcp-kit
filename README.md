@@ -132,6 +132,9 @@ The kit cannot do these for you, and MCP 2026-07-28 expects them:
 
 - Serve the issuer and the MCP endpoint over HTTPS, except on loopback.
 - Set `BearerConfig.ExpectedAudience` to the MCP resource URL. Construction fails without it when OAuth is on.
+- Allow outbound HTTPS to the hosts of client metadata documents, such as `claude.ai` and `chatgpt.com`. After a first
+  successful fetch, sign-ins survive an outage there for up to 24 hours, but not a restart of your server during it.
+  If you look up clients yourself, use `Provider.ClientMetadataResolver()`, so that those lookups survive it too.
 - Leave `ClientIDMetadataConfig.AllowLoopback` off outside local development. With a custom `HTTPClient` there, you must
   block special-use addresses and redirects yourself.
 - Never pass a client's token on to another service. Use your own credentials there.

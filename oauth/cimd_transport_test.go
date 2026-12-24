@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestClientMetadataTargetMustBePublic(t *testing.T) {
@@ -98,6 +100,37 @@ func TestClientMetadataFetchResistsDNSRebinding(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatal("the request reached loopback")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+// TestClientMetadataBlockedTargetIsNotAnOutage moves a client's host to a
+// blocked address after a good fetch. The last good copy must not be used.
+func TestClientMetadataBlockedTargetIsNotAnOutage(t *testing.T) {
+	const clientID = "https://127.0.0.1:1/client.json"
+	now := time.Now()
+	moved := false
+	blocking := newClientMetadataHTTPClient(false).Transport
+	fetcher := NewClientIDMetadataFetcher(ClientIDMetadataConfig{
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			if moved {
+				return blocking.RoundTrip(request)
+			}
+			body := `{"client_id":"` + clientID + `","client_name":"x","redirect_uris":["http://127.0.0.1/callback"]}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+		})},
+	}, ClientMetadataPolicy{AllowedScopes: []string{"mcp.read"}}, func() time.Time { return now })
+
+	if _, err := fetcher.ResolveClient(t.Context(), clientID); err != nil {
+		t.Fatalf("first ResolveClient: %v", err)
+	}
+	moved = true
+	now = now.Add(10 * time.Minute)
+	if _, err := fetcher.ResolveClient(t.Context(), clientID); !errors.Is(err, errBlockedTarget) {
+		t.Fatalf("error = %v, want blocked target", err)
 	}
 }
 
