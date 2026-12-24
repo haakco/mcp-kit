@@ -1,7 +1,6 @@
 package oauth_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -59,7 +58,6 @@ func walkServer(t *testing.T, store storage.Store, audience string, withConsent 
 		KeyManager:    manager,
 		Audience:      audience,
 		AllowedScopes: []string{"openid", "mcp.read", "offline_access"},
-		DefaultScopes: []string{"openid", "mcp.read"},
 	})
 	if err != nil {
 		t.Fatalf("oauth.New() error = %v", err)
@@ -73,13 +71,6 @@ func walkServer(t *testing.T, store storage.Store, audience string, withConsent 
 	}
 	mux.Handle("/oauth/authorize", authorize)
 	mux.Handle("/oauth/token", provider.TokenHandler())
-	mux.Handle("/oauth/register", oauth.NewRegistrationHandler(oauth.RegistrationConfig{
-		Store:                          store,
-		Audience:                       walkResource,
-		AllowedScopes:                  []string{"openid", "mcp.read", "offline_access"},
-		DefaultScopes:                  []string{"openid", "mcp.read"},
-		DefaultTokenEndpointAuthMethod: "none",
-	}))
 	mux.Handle("/mcp", oauth.Bearer(oauth.BearerConfig{
 		Introspector:     provider.OAuth2Provider(),
 		SessionFactory:   func() oauth2.Session { return oauth.NewEmptySession() },
@@ -121,23 +112,26 @@ func (approveAll) AllowsSkip(context.Context, oauth2.Client, oauth.Subject, []st
 
 func (approveAll) ValidateScopes(context.Context, oauth.Subject, []string) error { return nil }
 
-func registerWalkClient(t *testing.T, server *httptest.Server) string {
+const walkClient = "walk"
+
+// newWalkStore returns a store that knows walkClient.
+func newWalkStore(t *testing.T) jsonStore {
 	t.Helper()
 
-	response, err := http.Post(server.URL+"/oauth/register", "application/json",
-		bytes.NewReader([]byte(`{"client_name":"walk","redirect_uris":["`+walkCallback+`"],"grant_types":["authorization_code","refresh_token"]}`)))
-	if err != nil {
-		t.Fatalf("POST register: %v", err)
+	store := jsonStore{storage.NewMemoryStore()}
+	if err := store.SaveClient(t.Context(), storage.Client{
+		ID:              walkClient,
+		RedirectURIs:    []string{walkCallback},
+		GrantTypes:      []string{"authorization_code", "refresh_token"},
+		ResponseTypes:   []string{"code"},
+		Scopes:          []string{"openid", "mcp.read"},
+		Audience:        []string{walkResource},
+		IsPublic:        true,
+		TokenAuthMethod: "none",
+	}); err != nil {
+		t.Fatalf("SaveClient() error = %v", err)
 	}
-	defer func() { _ = response.Body.Close() }()
-	body := readResponseBody(t, response)
-	var registered struct {
-		ClientID string `json:"client_id"`
-	}
-	if err := json.Unmarshal([]byte(body), &registered); err != nil || registered.ClientID == "" {
-		t.Fatalf("registration status = %d, body=%s", response.StatusCode, body)
-	}
-	return registered.ClientID
+	return store
 }
 
 func withResource(values url.Values, resource string) url.Values {
@@ -241,9 +235,8 @@ var walkHandlers = []struct {
 	{name: "consent handler", withConsent: true},
 }
 
-// TestSignInWalk registers a client, authorizes with PKCE, exchanges the code,
-// calls the MCP endpoint and refreshes twice, with `resource` sent or left out
-// at each step.
+// TestSignInWalk authorizes with PKCE, exchanges the code, calls the MCP
+// endpoint and refreshes twice, with `resource` sent or left out at each step.
 func TestSignInWalk(t *testing.T) {
 	steps := []struct {
 		name                         string
@@ -257,14 +250,13 @@ func TestSignInWalk(t *testing.T) {
 	for _, handler := range walkHandlers {
 		for _, step := range steps {
 			t.Run(handler.name+"/"+step.name, func(t *testing.T) {
-				server := walkServer(t, jsonStore{storage.NewMemoryStore()}, handler.audience, handler.withConsent)
-				clientID := registerWalkClient(t, server)
-				code := authorizeWalk(t, server, clientID, step.authorize, handler.withConsent)
+				server := walkServer(t, newWalkStore(t), handler.audience, handler.withConsent)
+				code := authorizeWalk(t, server, walkClient, step.authorize, handler.withConsent)
 
-				status, tokens := postToken(t, server, exchangeForm(clientID, code, step.exchange))
+				status, tokens := postToken(t, server, exchangeForm(walkClient, code, step.exchange))
 				assertUsable(t, server, "exchange", status, tokens)
 				for _, name := range []string{"first refresh", "second refresh"} {
-					status, tokens = postToken(t, server, refreshForm(clientID, tokens.RefreshToken, step.refresh))
+					status, tokens = postToken(t, server, refreshForm(walkClient, tokens.RefreshToken, step.refresh))
 					assertUsable(t, server, name, status, tokens)
 				}
 			})
@@ -274,7 +266,7 @@ func TestSignInWalk(t *testing.T) {
 
 // allowOtherResource lets the client request a second resource, so only the
 // original grant can refuse it.
-func allowOtherResource(t *testing.T, store storage.Store, clientID string) {
+func allowOtherResource(t *testing.T, store *storage.MemoryStore, clientID string) {
 	t.Helper()
 
 	client, err := store.GetClient(t.Context(), clientID)
@@ -300,17 +292,16 @@ func TestTokenRequestCannotChangeResource(t *testing.T) {
 		for _, authorized := range []string{walkResource, ""} {
 			for _, step := range []string{"exchange", "refresh"} {
 				t.Run(handler.name+"/authorized "+authorized+"/"+step, func(t *testing.T) {
-					store := jsonStore{storage.NewMemoryStore()}
+					store := newWalkStore(t)
 					server := walkServer(t, store, handler.audience, handler.withConsent)
-					clientID := registerWalkClient(t, server)
-					allowOtherResource(t, store, clientID)
-					code := authorizeWalk(t, server, clientID, authorized, handler.withConsent)
+					allowOtherResource(t, store.MemoryStore, walkClient)
+					code := authorizeWalk(t, server, walkClient, authorized, handler.withConsent)
 
-					form := exchangeForm(clientID, code, otherResource)
+					form := exchangeForm(walkClient, code, otherResource)
 					if step == "refresh" {
-						status, tokens := postToken(t, server, exchangeForm(clientID, code, authorized))
+						status, tokens := postToken(t, server, exchangeForm(walkClient, code, authorized))
 						assertUsable(t, server, "exchange", status, tokens)
-						form = refreshForm(clientID, tokens.RefreshToken, otherResource)
+						form = refreshForm(walkClient, tokens.RefreshToken, otherResource)
 					}
 					status, tokens := postToken(t, server, form)
 					assertInvalidTarget(t, step, status, tokens)

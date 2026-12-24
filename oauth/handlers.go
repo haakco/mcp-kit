@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -115,7 +116,7 @@ func (p *Provider) TokenHandler() http.Handler {
 		}
 
 		grantType := r.PostForm.Get("grant_type")
-		clientID := r.PostForm.Get("client_id")
+		clientID := requestClientID(r)
 		if grantType == "refresh_token" && p.replayWindow > 0 {
 			p.handleReplayableRefresh(w, r, clientID)
 			return
@@ -126,6 +127,20 @@ func (p *Provider) TokenHandler() http.Handler {
 	})
 }
 
+// requestClientID returns the client ID that a token request claims, in the form
+// or with client_secret_basic. It is not authenticated.
+func requestClientID(r *http.Request) string {
+	if clientID := r.PostForm.Get("client_id"); clientID != "" {
+		return clientID
+	}
+	username, _, _ := r.BasicAuth()
+	clientID, err := url.QueryUnescape(username)
+	if err != nil {
+		return ""
+	}
+	return clientID
+}
+
 func (p *Provider) handleReplayableRefresh(w http.ResponseWriter, r *http.Request, clientID string) {
 	refreshToken := r.PostForm.Get("refresh_token")
 	if refreshToken == "" {
@@ -133,7 +148,7 @@ func (p *Provider) handleReplayableRefresh(w http.ResponseWriter, r *http.Reques
 		writeReplay(w, recorder.replay())
 		return
 	}
-	key := refreshReplayKey(clientID, refreshToken)
+	key := refreshReplayKey(r, clientID, refreshToken)
 	now := p.now().UTC()
 	if replay, ok := p.replayRefresh(r.Context(), key, refreshToken, now); ok {
 		writeReplay(w, replay)
@@ -224,7 +239,7 @@ func (p *Provider) storeRefreshReplay(key string, replay replayedTokenResponse, 
 		status:    replay.status,
 		rotatedAt: rotationAt,
 		expiresAt: rotationAt.Add(p.replayWindow),
-	})
+	}, p.now().UTC())
 }
 
 func (p *Provider) emitRefreshReplayAudit(
@@ -365,8 +380,7 @@ func (p *Provider) RevokeHandler() http.Handler {
 }
 
 // RegisterRoutes mounts OAuth handlers on mux with prefix, for example
-// prefix "/oauth" mounts "/oauth/authorize", "/oauth/token", "/oauth/revoke",
-// and "/oauth/register".
+// prefix "/oauth" mounts "/oauth/authorize", "/oauth/token" and "/oauth/revoke".
 func (p *Provider) RegisterRoutes(mux *http.ServeMux, prefix string, resolve SubjectResolver) {
 	if prefix == "" {
 		prefix = "/oauth"
@@ -374,7 +388,6 @@ func (p *Provider) RegisterRoutes(mux *http.ServeMux, prefix string, resolve Sub
 	mux.Handle(prefix+"/authorize", p.AuthorizeHandler(resolve))
 	mux.Handle(prefix+"/token", p.TokenHandler())
 	mux.Handle(prefix+"/revoke", p.RevokeHandler())
-	mux.Handle(prefix+"/register", p.RegisterHandler())
 }
 
 // grantTargets grants every requested target, or the provider's audience when

@@ -11,13 +11,13 @@ A reusable Go library for building production-grade Model Context Protocol (MCP)
 
 `mcp-kit` extracts the cross-cutting concerns common to every MCP server:
 
-- **OAuth 2.1 server** with PKCE, dynamic client registration, Client ID Metadata Documents (SEP-991), refresh-token rotation, and 90-day signing-key rotation with grace window
+- **OAuth 2.1 server** with PKCE, Client ID Metadata Documents (SEP-991), clients that your app creates, an optional client credentials grant for CI and services, refresh-token rotation, and 90-day signing-key rotation with grace window
 - **Bearer middleware** that accepts both OAuth-issued JWTs and Personal Access Tokens
 - **JSON-RPC envelope rewriter** so the plain-text protocol errors an SDK handler can still emit come out as canonical JSON-RPC envelopes
 - **Private-by-default cache policy** (`mcpkit.PrivateCache`) so authenticated results are never marked `public`
 - **Origin allowlist** with explicit loopback allowance for browser MCP clients
 - **OIDC / OAuth discovery endpoints** (`/.well-known/openid-configuration`, `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource`, path-specific protected-resource metadata, `/.well-known/jwks.json`)
-- **CLI auth helper** (`mcpkit/cliauth`) with browser-based PKCE flow and issuer-scoped 0600 file-backed token cache
+- **CLI auth helper** (`mcpkit/cliauth`) with browser-based PKCE flow for a client ID that the server knows, and issuer-scoped 0600 file-backed token cache
 - **Ent schema mixins** for OAuth tables (`oauth_client`, `oauth_signing_key`, `oauth_authorization_code`, `oauth_access_token`, `oauth_refresh_token`, `personal_access_token`)
 - **E2E test methodology** templates with phased dispatch runbook, evidence captures, and lessons-learned IDs
 
@@ -47,7 +47,6 @@ func main() {
         Store:         myapp.NewOAuthStore(db),
         KeyManager:    myapp.NewOAuthKeyManager(db),
         AllowedScopes: []string{"mcp.read", "mcp.write"},
-        DefaultScopes: []string{"mcp.read"},
     })
     if err != nil { /* handle */ }
 
@@ -109,7 +108,7 @@ func main() {
     if err != nil { /* handle */ }
     mux.Handle("/oauth/authorize", authorize)
     mux.Handle("/oauth/token", oauthProv.TokenHandler())
-    mux.Handle("/oauth/register", oauthProv.RegisterHandler())
+    mux.Handle("/oauth/revoke", oauthProv.RevokeHandler())
 
     discovery := oidc.NewDiscoveryConfig("https://my-mcp.example.com", []string{"mcp.read", "mcp.write"})
     discovery.RegisterRoutes(mux, oidc.RouteConfig{
@@ -135,6 +134,10 @@ The kit cannot do these for you, and MCP 2026-07-28 expects them:
 - Allow outbound HTTPS to the hosts of client metadata documents, such as `claude.ai` and `chatgpt.com`. After a first
   successful fetch, sign-ins survive an outage there for up to 24 hours, but not a restart of your server during it.
   If you look up clients yourself, use `Provider.ClientMetadataResolver()`, so that those lookups survive it too.
+- Create a client row for each CLI or MCP client that has no metadata document, and give its users the client ID. There
+  is no dynamic client registration. See [Clients](docs/migration/new-server.md#clients).
+- To let CI or a service sign in without a person, set `oauth.Config.ClientCredentials`. It is off by default. See
+  [Sign-in without a person](docs/migration/new-server.md#sign-in-without-a-person).
 - Leave `ClientIDMetadataConfig.AllowLoopback` off outside local development. With a custom `HTTPClient` there, you must
   block special-use addresses and redirects yourself.
 - Never pass a client's token on to another service. Use your own credentials there.

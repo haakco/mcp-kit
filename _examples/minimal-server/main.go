@@ -17,7 +17,11 @@ import (
 	"github.com/haakco/mcp-kit/oidc"
 )
 
-const defaultIssuer = "http://localhost:8080"
+const (
+	defaultIssuer = "http://localhost:8080"
+	// cliClientID is the client that cliauth-test signs in with.
+	cliClientID = "example-cli"
+)
 
 func main() {
 	handler, err := newHandler()
@@ -110,10 +114,26 @@ func newExampleOAuth() (*oauth.Provider, *keys.Manager, error) {
 	if _, err := keyManager.EnsureSigningKey(context.Background()); err != nil {
 		return nil, nil, err
 	}
+	store := storage.NewMemoryStore()
+	// Clients without a metadata document need a row in the store. The redirect
+	// has no port, because a loopback redirect matches any port.
+	if err := store.SaveClient(context.Background(), storage.Client{
+		ID:              cliClientID,
+		Name:            "Example CLI",
+		RedirectURIs:    []string{"http://127.0.0.1/callback"},
+		GrantTypes:      []string{"authorization_code", "refresh_token"},
+		ResponseTypes:   []string{"code"},
+		Scopes:          []string{"openid", "mcp.read"},
+		Audience:        []string{issuerURL() + "/mcp"},
+		IsPublic:        true,
+		TokenAuthMethod: "none",
+	}); err != nil {
+		return nil, nil, err
+	}
 	provider, err := oauth.New(oauth.Config{
 		Issuer:        issuerURL(),
 		Audience:      issuerURL() + "/mcp",
-		Store:         storage.NewMemoryStore(),
+		Store:         store,
 		KeyManager:    keyManager,
 		AllowedScopes: []string{"openid", "mcp.read"},
 	})

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/haakco/mcp-kit/cliauth"
@@ -21,7 +22,6 @@ func TestLoginRejectsCrossOriginDiscoveredEndpoints(t *testing.T) {
 			"code_challenge_methods_supported": []string{"S256"},
 			"authorization_endpoint":           "https://evil.example/oauth/authorize",
 			"token_endpoint":                   "https://evil.example/oauth/token",
-			"registration_endpoint":            "https://evil.example/oauth/register",
 		}); err != nil {
 			t.Errorf("encode metadata: %v", err)
 		}
@@ -30,14 +30,15 @@ func TestLoginRejectsCrossOriginDiscoveredEndpoints(t *testing.T) {
 
 	login, err := cliauth.NewLogin(cliauth.LoginOptions{
 		Issuer:   server.URL,
+		ClientID: testClientID,
 		CredPath: t.TempDir() + "/credentials.json",
 	})
 	if err != nil {
 		t.Fatalf("NewLogin: %v", err)
 	}
 
-	if err := login.RunLoopback(context.Background(), cliauth.LoopbackOptions{Port: 0}); err == nil {
-		t.Fatal("RunLoopback accepted cross-origin endpoints")
+	if err := login.RunLoopback(context.Background(), cliauth.LoopbackOptions{Port: 0}); err == nil || !strings.Contains(err.Error(), "_endpoint: ") {
+		t.Fatalf("error = %v, want cross-origin endpoints refused", err)
 	}
 }
 
@@ -52,7 +53,6 @@ func TestLoginRejectsNonHTTPDiscoveredEndpoints(t *testing.T) {
 			"code_challenge_methods_supported": []string{"S256"},
 			"authorization_endpoint":           "javascript:alert(1)",
 			"token_endpoint":                   serverURL(r) + "/oauth/token",
-			"registration_endpoint":            serverURL(r) + "/oauth/register",
 		}); err != nil {
 			t.Errorf("encode metadata: %v", err)
 		}
@@ -61,33 +61,34 @@ func TestLoginRejectsNonHTTPDiscoveredEndpoints(t *testing.T) {
 
 	login, err := cliauth.NewLogin(cliauth.LoginOptions{
 		Issuer:   server.URL,
+		ClientID: testClientID,
 		CredPath: t.TempDir() + "/credentials.json",
 	})
 	if err != nil {
 		t.Fatalf("NewLogin: %v", err)
 	}
 
-	if err := login.RunLoopback(context.Background(), cliauth.LoopbackOptions{Port: 0}); err == nil {
-		t.Fatal("RunLoopback accepted non-http endpoint")
+	if err := login.RunLoopback(context.Background(), cliauth.LoopbackOptions{Port: 0}); err == nil || !strings.Contains(err.Error(), "_endpoint: ") {
+		t.Fatalf("error = %v, want the non-http endpoint refused", err)
 	}
 }
 
 func TestLoginRejectsUnsafeCompleteEndpointOverrides(t *testing.T) {
 	login, err := cliauth.NewLogin(cliauth.LoginOptions{
 		Issuer:   "http://localhost:8899",
+		ClientID: testClientID,
 		CredPath: t.TempDir() + "/credentials.json",
 		Endpoints: cliauth.Endpoints{
 			Authorization: "javascript:alert(1)",
 			Token:         "https://evil.example/oauth/token",
-			Registration:  "https://evil.example/oauth/register",
 		},
 	})
 	if err != nil {
 		t.Fatalf("NewLogin: %v", err)
 	}
 
-	if err := login.RunLoopback(context.Background(), cliauth.LoopbackOptions{Port: 0}); err == nil {
-		t.Fatal("RunLoopback accepted unsafe complete endpoint overrides")
+	if err := login.RunLoopback(context.Background(), cliauth.LoopbackOptions{Port: 0}); err == nil || !strings.Contains(err.Error(), "_endpoint: ") {
+		t.Fatalf("error = %v, want the unsafe overrides refused", err)
 	}
 }
 

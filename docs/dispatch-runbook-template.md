@@ -43,15 +43,13 @@ curl -i -X POST "$MCP_BASE_URL/mcp" \
 There is no session to establish on MCP 2026-07-28. Every MCP request below is a self-contained POST carrying the
 protocol version in `_meta` and mirrored into `Mcp-Protocol-Version` and `Mcp-Method`.
 
-### Register Client
+### Choose A Client
+
+Use the ID of a public client that the server already has, with the redirect URI `http://localhost:9999/cb`. The kit has
+no registration endpoint.
 
 ```bash
-REG=$(curl -fsS -X POST "$MCP_BASE_URL/mcp-oauth/register" \
-  -H 'Content-Type: application/json' \
-  -d '{"client_name":"e2e-'"$CYCLE_ID"'","redirect_uris":["http://localhost:9999/cb"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}')
-
-echo "$REG" | jq . | tee "$EVIDENCE_DIR/register.json"
-CLIENT_ID=$(echo "$REG" | jq -r .client_id)
+CLIENT_ID="<client id>"
 ```
 
 ### Generate PKCE Pair

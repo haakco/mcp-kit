@@ -16,7 +16,6 @@ type serverMetadata struct {
 	AuthorizationEndpoint         string   `json:"authorization_endpoint"`
 	TokenEndpoint                 string   `json:"token_endpoint"`
 	RevocationEndpoint            string   `json:"revocation_endpoint"`
-	RegistrationEndpoint          string   `json:"registration_endpoint"`
 	CodeChallengeMethodsSupported []string `json:"code_challenge_methods_supported"`
 	IssuerParameterSupported      bool     `json:"authorization_response_iss_parameter_supported"`
 }
@@ -26,7 +25,6 @@ func (m serverMetadata) endpoints() Endpoints {
 		Authorization: m.AuthorizationEndpoint,
 		Token:         m.TokenEndpoint,
 		Revocation:    m.RevocationEndpoint,
-		Registration:  m.RegistrationEndpoint,
 	}
 }
 
@@ -104,8 +102,9 @@ func fetchMetadata(ctx context.Context, httpClient *http.Client, metadataURL str
 	return metadata, nil
 }
 
-func (e Endpoints) complete() bool {
-	return e.Authorization != "" && e.Token != "" && e.Registration != ""
+// canSignIn reports whether the endpoints that login and refresh need are known.
+func (e Endpoints) canSignIn() bool {
+	return e.Authorization != "" && e.Token != ""
 }
 
 func (e Endpoints) validate(issuer string) error {
@@ -113,7 +112,6 @@ func (e Endpoints) validate(issuer string) error {
 		"authorization_endpoint": e.Authorization,
 		"token_endpoint":         e.Token,
 		"revocation_endpoint":    e.Revocation,
-		"registration_endpoint":  e.Registration,
 	} {
 		if endpoint == "" && name == "revocation_endpoint" {
 			continue
@@ -134,9 +132,6 @@ func (e Endpoints) merge(fallback Endpoints) Endpoints {
 	}
 	if e.Revocation == "" {
 		e.Revocation = fallback.Revocation
-	}
-	if e.Registration == "" {
-		e.Registration = fallback.Registration
 	}
 	return e
 }

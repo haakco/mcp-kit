@@ -1,9 +1,26 @@
 # skills-mcp Migration Notes
 
-**Last verified:** 2026-09-26
+**Last verified:** 2026-12-24 (v0.9.0 steps read from the source, not yet applied)
 **Consumer repo:** `/Volumes/Dev/HaakCo/AiProjects/skills`
 **MCP app:** `apps/skills-mcp`
 **Kit gate:** `v0.6.0`
+
+## v0.9.0 — dynamic client registration removed
+
+The changelog lists every removed symbol. In `apps/skills-mcp`:
+
+1. Create one public client, `skills-cli`, at startup beside the audience repair in `internal/bootstrap/auth.go`. Use the
+   fields in [Clients](new-server.md#clients), with the served scopes.
+2. Pass `skills-cli` as `ClientID` in `cmd/skills/auth_oauth.go` and in every `cliauth.Login` in `cmd/skills-mcp/auth.go`
+   that can start a login. Drop the `RedirectURIs` copy in `cmd/skills/auth_oauth.go`.
+3. Delete the registration route, its normalizer and its rate limit, and `SaveClient` in
+   `internal/kitwiring/oauth_store.go`.
+4. Keep the existing client rows. Deleting them signs their users out.
+5. Release the server and the command-line tools together. Older `skills-mcp auth` copies cannot refresh a login once
+   the server stops advertising `registration_endpoint`. Older `skills` copies can, but cannot log in again.
+6. For CI logins, turn on client credentials as in [Sign-in without a person](new-server.md#sign-in-without-a-person).
+   The consent check in `internal/service/oauth_introspector.go` refuses their tokens today, so check the owner there
+   instead.
 
 ## v0.6.0 — MCP 2026-07-28 rollout
 
@@ -30,7 +47,7 @@ and raises the Go floor to 1.27.
    only if a tool annotates an input with `x-mcp-header`. Stop exposing `Mcp-Session-Id`.
 7. **Tests.** Delete `initialize`, `notifications/initialized`, `ping`, and `Mcp-Session-Id` assertions. Replace
    `testkit.RunHandshake` with `testkit.Discover`, and drop the session argument from `testkit.ListTools`.
-8. **CIMD.** Metadata documents are resolved by default. If Skills must stay registration-only, set
+8. **CIMD.** Metadata documents are resolved by default. If Skills must accept only stored clients, set
    `oauth.ClientIDMetadata.Disabled` and `oidc.DiscoveryConfig.ClientIDMetadataDocumentSupported = false` together, so
    discovery does not advertise a mechanism the server refuses.
    From `v0.8.2`, pass `provider.ClientMetadataResolver()` to `server.WithClientMetadataResolver` in
@@ -88,7 +105,7 @@ Minimum verification for a Skills migration closeout:
 
 - `go test ./... -count=1` in `apps/skills-mcp`;
 - `just verify-mcp-clients http://localhost:8892` against the kit-backed route;
-- OAuth discovery, dynamic registration, authorization code, refresh rotation, and PAT validation;
+- OAuth discovery, authorization code, refresh rotation, and PAT validation;
 - `server/discover`, `tools/list`, `resources/list`, and prompt retrieval on the 2026-07-28 wire;
 - no `Mcp-Session-Id` on any response, and `GET`/`DELETE` answering `405` with `Allow: POST`;
 - Inspector real-client gate;

@@ -95,17 +95,18 @@ Expected:
 - Allowed origin returns a protocol response.
 - Disallowed origin returns `403`.
 
-### PR-04 - Dynamic client registration round trip
+### PR-04 - No dynamic client registration
 
-Purpose: verify compatibility with clients that register OAuth clients dynamically.
+Purpose: prove that the server neither offers nor advertises registration.
 
 ```bash
-curl -fsS -X POST "$MCP_BASE_URL/mcp-oauth/register" \
-  -H 'Content-Type: application/json' \
-  -d '{"client_name":"manual-test","redirect_uris":["http://localhost:9999/cb"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}' | jq .
+curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$MCP_BASE_URL/oauth/register"
+curl -fsS "$MCP_BASE_URL/.well-known/oauth-authorization-server" \
+  | jq '{registration_endpoint, client_id_metadata_document_supported}'
 ```
 
-Expected: JSON with `client_id` and `client_id_issued_at`; no client secret for public PKCE clients.
+Expected: `404`, then `registration_endpoint` as `null` and `client_id_metadata_document_supported` as `true`, unless
+the server turns metadata documents off.
 
 ## OAuth Gotchas
 
@@ -113,9 +114,14 @@ Expected: JSON with `client_id` and `client_id_issued_at`; no client secret for 
 
 `/.well-known/oauth-protected-resource` must return authorization server issuer URLs, not metadata endpoint URLs.
 
-### OG-02 - Dynamic registration is required for Claude Code-style clients
+### OG-02 - A client must be known before it authorizes
 
-MCP clients may register dynamically before authorization. Missing or non-spec registration responses can make the client appear to hang.
+A client is known in one of two ways: its `client_id` is the URL of a metadata document, or the server has a row for it.
+MCP 2026-07-28 deprecates dynamic registration, and the kit removed it in `v0.9.0`. A client that supports only dynamic
+registration cannot sign in by itself. Give it a client ID to configure, or a personal access token.
+
+A public client ID is not a secret, so any local program can use one that redirects to loopback. Always ask for consent
+for such a client.
 
 ### OG-03 - PKCE public clients must not send `client_secret`
 

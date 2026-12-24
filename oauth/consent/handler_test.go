@@ -367,7 +367,6 @@ func testProvider(t testing.TB, store *storage.MemoryStore) *oauth.Provider {
 		Store:         store,
 		KeyManager:    manager,
 		AllowedScopes: []string{"openid", "mcp.read", "offline_access"},
-		DefaultScopes: []string{"openid", "mcp.read"},
 	})
 	if err != nil {
 		t.Fatalf("oauth.New() error = %v", err)

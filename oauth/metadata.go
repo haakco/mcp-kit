@@ -20,7 +20,6 @@ type AuthorizationServerMetadataConfig struct {
 	Issuer                string
 	AuthorizationEndpoint string
 	TokenEndpoint         string
-	RegistrationEndpoint  string
 	Resource              string
 	ResourceMetadataURL   string
 	ScopesSupported       []string
@@ -28,6 +27,10 @@ type AuthorizationServerMetadataConfig struct {
 	// ClientIDMetadataDocumentSupported advertises SEP-991 Client ID Metadata
 	// Document support. Set it when the provider resolves metadata documents.
 	ClientIDMetadataDocumentSupported bool
+
+	// ClientCredentialsSupported advertises the client credentials grant. Set it
+	// when the provider is built with Config.ClientCredentials.
+	ClientCredentialsSupported bool
 }
 
 type protectedResourceMetadata struct {
@@ -42,7 +45,6 @@ type authorizationServerMetadata struct {
 	Issuer                            string   `json:"issuer"`
 	AuthorizationEndpoint             string   `json:"authorization_endpoint"`
 	TokenEndpoint                     string   `json:"token_endpoint"`
-	RegistrationEndpoint              string   `json:"registration_endpoint,omitempty"`
 	Resource                          string   `json:"resource,omitempty"`
 	ResourceMetadataURL               string   `json:"resource_metadata,omitempty"`
 	ClientIDMetadataDocumentSupported bool     `json:"client_id_metadata_document_supported,omitempty"`
@@ -79,16 +81,19 @@ func AuthorizationServerMetadataHandler(cfg AuthorizationServerMetadataConfig) h
 			writeMetadataError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
+		grantTypes := []string{"authorization_code", "refresh_token"}
+		if cfg.ClientCredentialsSupported {
+			grantTypes = append(grantTypes, "client_credentials")
+		}
 		writeMetadataJSON(w, authorizationServerMetadata{
 			Issuer:                            strings.TrimRight(cfg.Issuer, "/"),
 			AuthorizationEndpoint:             cfg.AuthorizationEndpoint,
 			TokenEndpoint:                     cfg.TokenEndpoint,
-			RegistrationEndpoint:              cfg.RegistrationEndpoint,
 			Resource:                          cfg.Resource,
 			ResourceMetadataURL:               cfg.ResourceMetadataURL,
 			ClientIDMetadataDocumentSupported: cfg.ClientIDMetadataDocumentSupported,
 			IssuerParameterSupported:          true,
-			GrantTypesSupported:               []string{"authorization_code", "refresh_token"},
+			GrantTypesSupported:               grantTypes,
 			ResponseTypesSupported:            []string{"code"},
 			ResponseModesSupported:            []string{"query"},
 			CodeChallengeMethodsSupported:     []string{"S256"},

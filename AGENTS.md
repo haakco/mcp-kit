@@ -67,7 +67,7 @@ The kit owns transport, OAuth, key rotation, and middleware. The consumer owns:
 | Package | Role |
 |---|---|
 | `mcpkit/` | Top-level entry. `mcpkit.New(Config) → *Server` glues SDK handler + middleware. |
-| `oauth/` | Fosite-backed OAuth 2.1 provider: authorize, token, revoke, dynamic register. Bearer middleware (OAuth + PAT). PKCE helpers. Login error classifier. |
+| `oauth/` | Fosite-backed OAuth 2.1 provider: authorize, token, revoke, client metadata documents. Bearer middleware (OAuth + PAT). PKCE helpers. Login error classifier. |
 | `oauth/keys/` | RS256 signing-key manager + rotator (90-day cadence, 48-hour grace). |
 | `oauth/storage/` | Fosite storage adapter interface + in-memory impl. Consumers plug their DB in here. |
 | `oidc/` | `/.well-known/oauth-authorization-server`, `/openid-configuration`, `/oauth-protected-resource`, `/jwks.json` handlers. |

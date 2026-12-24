@@ -23,7 +23,6 @@ const refreshBuffer = 30 * time.Second
 type Credentials struct {
 	Issuer       string    `json:"issuer"`
 	ClientID     string    `json:"client_id"`
-	RedirectURIs []string  `json:"redirect_uris,omitempty"`
 	AccessToken  string    `json:"access_token,omitempty"`
 	RefreshToken string    `json:"refresh_token,omitempty"`
 	ExpiresAt    time.Time `json:"expires_at,omitzero"`

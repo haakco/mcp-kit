@@ -110,11 +110,10 @@ type Session struct {
 	ExpiresAt *time.Time
 }
 
-// Store persists OAuth clients and sessions. Implementations must be safe for
-// concurrent use.
+// Store reads OAuth clients and persists sessions. The consumer creates its own
+// clients. Implementations must be safe for concurrent use.
 type Store interface {
 	GetClient(ctx context.Context, clientID string) (Client, error)
-	SaveClient(ctx context.Context, client Client) error
 	SaveSession(ctx context.Context, session Session) error
 	GetSession(ctx context.Context, sessionType string, signature string) (Session, error)
 	SetSessionActive(ctx context.Context, sessionType string, signature string, active bool) error
@@ -199,8 +198,7 @@ func (*Storage) SetClientAssertionJWT(context.Context, string, string, time.Time
 	return oauth2.ErrInvalidClient
 }
 
-// CreateClient returns ErrNotFound because dynamic client registration is handled
-// through the kit's dedicated registration handler and Store.SaveClient.
+// CreateClient returns ErrNotFound because the consumer creates its own clients.
 func (*Storage) CreateClient(context.Context, oauth2.Client) error {
 	return oauth2.ErrNotFound
 }

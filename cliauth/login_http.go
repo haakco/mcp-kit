@@ -41,6 +41,15 @@ func buildAuthorizeURL(endpoint string, p authorizeParams) string {
 	return endpoint + "?" + q.Encode()
 }
 
+// withoutRedirects returns a copy of httpClient that hands back a redirect instead
+// of following it. The endpoints were checked to share the issuer's origin, and a
+// redirect could carry the credentials in the request to another host.
+func withoutRedirects(httpClient *http.Client) *http.Client {
+	direct := *httpClient
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &direct
+}
+
 func postToken(ctx context.Context, httpClient *http.Client, endpoint string, form url.Values) (*tokenResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -48,7 +57,7 @@ func postToken(ctx context.Context, httpClient *http.Client, endpoint string, fo
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	resp, err := httpClient.Do(req)
+	resp, err := withoutRedirects(httpClient).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("token request: %w", err)
 	}
@@ -77,7 +86,7 @@ func revokeToken(ctx context.Context, httpClient *http.Client, endpoint, clientI
 		return err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := httpClient.Do(req)
+	resp, err := withoutRedirects(httpClient).Do(req)
 	if err != nil {
 		return err
 	}

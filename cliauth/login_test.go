@@ -22,6 +22,9 @@ import (
 
 var osStat = os.Stat
 
+// testClientID holds characters that must reach the server unchanged.
+const testClientID = "https://cli.example.test/client.json?v=1&x=a b"
+
 func mustHost(t *testing.T, issuer string) string {
 	t.Helper()
 	host, err := cliauth.HostFromIssuer(issuer)
@@ -34,9 +37,6 @@ func mustHost(t *testing.T, issuer string) string {
 type fakeAuthServer struct {
 	server      *httptest.Server
 	mu          sync.Mutex
-	clientID    string
-	scope       string
-	redirectURI string
 	codeIssued  string
 	state       string
 	pkceChall   string
@@ -44,7 +44,6 @@ type fakeAuthServer struct {
 	refresh     string
 	exchanged   bool
 	refreshHits int
-	dcrCalls    int
 	// issOverride replaces the RFC 9207 `iss` the authorize endpoint sends. Empty
 	// means the server's own URL, which is the correct value.
 	issOverride string
@@ -53,16 +52,15 @@ type fakeAuthServer struct {
 	authorizeError string
 	// metadata overrides fields of the metadata document; nil removes a field.
 	metadata map[string]any
-	// registration, authorizeQuery and tokenForms record what the client sent.
-	registration   map[string]any
+	// authorizeQuery, tokenForms and revokeForms record what the client sent.
 	authorizeQuery url.Values
 	tokenForms     []url.Values
+	revokeForms    []url.Values
 }
 
 func newFakeAuthServer(t *testing.T) *fakeAuthServer {
 	t.Helper()
 	f := &fakeAuthServer{
-		clientID:    "fake-client-id",
 		codeIssued:  "auth-code-xyz",
 		accessToken: "access-token-1",
 		refresh:     "refresh-token-1",
@@ -71,12 +69,11 @@ func newFakeAuthServer(t *testing.T) *fakeAuthServer {
 	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		document := map[string]any{
-			"issuer":                                         f.server.URL,
-			"authorization_endpoint":                         f.server.URL + "/oauth/authorize",
-			"token_endpoint":                                 f.server.URL + "/oauth/token",
-			"revocation_endpoint":                            f.server.URL + "/oauth/revoke",
-			"registration_endpoint":                          f.server.URL + "/oauth/register",
-			"code_challenge_methods_supported":               []string{"S256"},
+			"issuer":                           f.server.URL,
+			"authorization_endpoint":           f.server.URL + "/oauth/authorize",
+			"token_endpoint":                   f.server.URL + "/oauth/token",
+			"revocation_endpoint":              f.server.URL + "/oauth/revoke",
+			"code_challenge_methods_supported": []string{"S256"},
 			"authorization_response_iss_parameter_supported": true,
 		}
 		for field, value := range f.metadata {
@@ -87,31 +84,6 @@ func newFakeAuthServer(t *testing.T) *fakeAuthServer {
 		}
 		if err := json.NewEncoder(w).Encode(document); err != nil {
 			t.Errorf("encode metadata response: %v", err)
-		}
-	})
-	mux.HandleFunc("/oauth/register", func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		f.dcrCalls++
-		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			http.Error(w, "bad json", http.StatusBadRequest)
-			return
-		}
-		f.registration = body
-		if uris, _ := body["redirect_uris"].([]any); len(uris) > 0 {
-			f.redirectURI, _ = uris[0].(string)
-		}
-		if v, _ := body["scope"].(string); v != "" {
-			f.scope = v
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusCreated)
-		if err := json.NewEncoder(w).Encode(map[string]any{
-			"client_id":     f.clientID,
-			"redirect_uris": []string{f.redirectURI},
-		}); err != nil {
-			t.Errorf("encode dcr response: %v", err)
 		}
 	})
 	mux.HandleFunc("/oauth/authorize", func(w http.ResponseWriter, r *http.Request) {
@@ -171,8 +143,13 @@ func newFakeAuthServer(t *testing.T) *fakeAuthServer {
 			http.Error(w, "unsupported grant", http.StatusBadRequest)
 		}
 	})
-	mux.HandleFunc("/oauth/revoke", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
+	mux.HandleFunc("/oauth/revoke", func(_ http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("parse revoke form: %v", err)
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.revokeForms = append(f.revokeForms, r.PostForm)
 	})
 	f.server = httptest.NewServer(mux)
 	t.Cleanup(f.server.Close)
@@ -197,6 +174,7 @@ func newTestLogin(t *testing.T, issuer string) (*cliauth.Login, string) {
 	path := filepath.Join(t.TempDir(), "auth.json")
 	login, err := cliauth.NewLogin(cliauth.LoginOptions{
 		Issuer:   issuer,
+		ClientID: testClientID,
 		CredPath: path,
 	})
 	if err != nil {
@@ -274,8 +252,8 @@ func TestLogin_Loopback_HappyPath(t *testing.T) {
 	if creds.RefreshToken != "refresh-token-1" {
 		t.Fatalf("refresh_token = %q, want refresh-token-1", creds.RefreshToken)
 	}
-	if creds.ClientID != "fake-client-id" {
-		t.Fatalf("client_id = %q, want fake-client-id", creds.ClientID)
+	if creds.ClientID != testClientID {
+		t.Fatalf("client_id = %q, want %q", creds.ClientID, testClientID)
 	}
 	if !fake.exchanged {
 		t.Fatal("token exchange did not run")
@@ -285,50 +263,92 @@ func TestLogin_Loopback_HappyPath(t *testing.T) {
 	}
 }
 
-func TestLogin_Loopback_ReregistersWhenRedirectURINotCached(t *testing.T) {
+// A refresh token kept from an earlier login may belong to another client.
+func TestLoginReplacesStoredCredentials(t *testing.T) {
+	for name, issued := range map[string]string{"new refresh token": "refresh-token-1", "no refresh token": ""} {
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeAuthServer(t)
+			fake.refresh = issued
+			login, _ := newTestLogin(t, fake.server.URL)
+			host := mustHost(t, fake.server.URL)
+			if err := login.Store.SaveHost(host, cliauth.Credentials{
+				Issuer:       fake.server.URL,
+				ClientID:     "old-client-id",
+				AccessToken:  "old-access-token",
+				RefreshToken: "old-refresh-token",
+			}); err != nil {
+				t.Fatalf("save old credentials: %v", err)
+			}
+
+			if err := pasteLogin(t, fake, login); err != nil {
+				t.Fatalf("login: %v", err)
+			}
+
+			creds, err := login.Store.LoadHost(host)
+			if err != nil {
+				t.Fatalf("load credentials: %v", err)
+			}
+			if creds.ClientID != testClientID || creds.AccessToken != "access-token-1" || creds.RefreshToken != issued {
+				t.Fatalf("credentials = %+v, want only values from the new login", creds)
+			}
+		})
+	}
+}
+
+func TestLoginRequiresClientIDToStart(t *testing.T) {
 	fake := newFakeAuthServer(t)
 	login, _ := newTestLogin(t, fake.server.URL)
-	host := mustHost(t, fake.server.URL)
-	if err := login.Store.SaveHost(host, cliauth.Credentials{
-		Issuer:       fake.server.URL,
-		ClientID:     "old-client-id",
-		RedirectURIs: []string{"http://127.0.0.1:1/callback"},
-	}); err != nil {
-		t.Fatalf("save old client: %v", err)
-	}
-	login.OpenURL = func(authURL string) error {
-		go func() {
-			resp, err := http.Get(authURL)
-			if err != nil {
-				t.Errorf("simulated browser get: %v", err)
-				return
-			}
-			_, _ = io.Copy(io.Discard, resp.Body)
-			if err := resp.Body.Close(); err != nil {
-				t.Errorf("close response body: %v", err)
-			}
-		}()
+	login.ClientID = ""
+	login.OpenURL = func(string) error {
+		t.Error("the browser opened without a client ID")
 		return nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := login.RunLoopback(ctx, cliauth.LoopbackOptions{Port: 0, Scope: "mcp.read"}); err != nil {
-		t.Fatalf("RunLoopback: %v", err)
+	for name, err := range map[string]error{
+		"loopback": login.RunLoopback(t.Context(), cliauth.LoopbackOptions{}),
+		"paste":    login.RunPasteRedirect(t.Context(), cliauth.PasteOptions{In: strings.NewReader(""), Out: io.Discard}),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "ClientID is required") {
+			t.Errorf("%s error = %v, want a missing ClientID", name, err)
+		}
 	}
+}
 
-	if fake.dcrCalls != 1 {
-		t.Fatalf("dcrCalls = %d, want 1", fake.dcrCalls)
-	}
-	creds, err := login.Store.LoadHost(host)
-	if err != nil {
-		t.Fatalf("load creds: %v", err)
-	}
-	if creds.ClientID != "fake-client-id" {
-		t.Fatalf("client_id = %q, want re-registered fake-client-id", creds.ClientID)
-	}
-	if len(creds.RedirectURIs) != 1 || creds.RedirectURIs[0] == "http://127.0.0.1:1/callback" {
-		t.Fatalf("redirect URIs were not replaced: %#v", creds.RedirectURIs)
+// The configured client ID may change between releases of a CLI, but a refresh
+// token stays bound to the client it was issued to.
+func TestRefreshAndLogoutUseStoredClientID(t *testing.T) {
+	for name, configured := range map[string]string{"no configured client": "", "another configured client": "new-client-id"} {
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeAuthServer(t)
+			login, _ := newTestLogin(t, fake.server.URL)
+			login.ClientID = configured
+			host := mustHost(t, fake.server.URL)
+			if err := login.Store.SaveHost(host, cliauth.Credentials{
+				Issuer:       fake.server.URL,
+				ClientID:     "stored-client-id",
+				RefreshToken: "refresh-token-1",
+			}); err != nil {
+				t.Fatalf("save credentials: %v", err)
+			}
+
+			if _, err := login.GetAccessToken(t.Context()); err != nil {
+				t.Fatalf("GetAccessToken: %v", err)
+			}
+			if creds, err := login.Store.LoadHost(host); err != nil || creds.ClientID != "stored-client-id" {
+				t.Fatalf("client_id after refresh = %q (error %v), want the stored one", creds.ClientID, err)
+			}
+			if err := login.Logout(t.Context()); err != nil {
+				t.Fatalf("Logout: %v", err)
+			}
+			if len(fake.tokenForms) != 1 || len(fake.revokeForms) != 1 {
+				t.Fatalf("requests = %d token, %d revoke, want one of each", len(fake.tokenForms), len(fake.revokeForms))
+			}
+			for step, form := range map[string]url.Values{"refresh": fake.tokenForms[0], "revoke": fake.revokeForms[0]} {
+				if got := form.Get("client_id"); got != "stored-client-id" {
+					t.Errorf("%s client_id = %q, want the stored one", step, got)
+				}
+			}
+		})
 	}
 }
 
@@ -438,7 +458,7 @@ func TestLogin_GetAccessToken_RefreshesExpired(t *testing.T) {
 	login, _ := newTestLogin(t, fake.server.URL)
 	if err := login.Store.SaveHost(mustHost(t, fake.server.URL), cliauth.Credentials{
 		Issuer:       fake.server.URL,
-		ClientID:     "fake-client-id",
+		ClientID:     testClientID,
 		AccessToken:  "old",
 		RefreshToken: "refresh-token-1",
 		ExpiresAt:    time.Now().UTC().Add(-time.Minute),
@@ -463,7 +483,7 @@ func TestLogin_GetAccessToken_NoRefreshIfFresh(t *testing.T) {
 	login, _ := newTestLogin(t, fake.server.URL)
 	if err := login.Store.SaveHost(mustHost(t, fake.server.URL), cliauth.Credentials{
 		Issuer:       fake.server.URL,
-		ClientID:     "fake-client-id",
+		ClientID:     testClientID,
 		AccessToken:  "fresh",
 		RefreshToken: "refresh-token-1",
 		ExpiresAt:    time.Now().UTC().Add(time.Hour),
@@ -499,7 +519,7 @@ func TestLogin_GetAccessToken_RejectsIssuerMismatch(t *testing.T) {
 	host := mustHost(t, fake.server.URL)
 	if err := login.Store.SaveHost(host, cliauth.Credentials{
 		Issuer:       fake.server.URL + "/other",
-		ClientID:     "fake-client-id",
+		ClientID:     testClientID,
 		AccessToken:  "wrong-issuer-token",
 		RefreshToken: "refresh-token-1",
 		ExpiresAt:    time.Now().UTC().Add(time.Hour),
@@ -519,7 +539,7 @@ func TestLogin_Logout_DeletesCreds(t *testing.T) {
 	host := mustHost(t, fake.server.URL)
 	if err := login.Store.SaveHost(host, cliauth.Credentials{
 		Issuer:       fake.server.URL,
-		ClientID:     "fake-client-id",
+		ClientID:     testClientID,
 		AccessToken:  "tok",
 		RefreshToken: "rt",
 	}); err != nil {

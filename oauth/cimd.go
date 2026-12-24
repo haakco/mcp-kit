@@ -24,8 +24,8 @@ const DefaultClientMetadataCacheTTL = 5 * time.Minute
 // Metadata Documents (SEP-991), where a client_id is an HTTPS URL whose
 // document describes the client.
 type ClientIDMetadataConfig struct {
-	// Disabled turns the feature off, so only clients registered in the
-	// consumer's store are accepted.
+	// Disabled turns the feature off, so only clients in the consumer's store are
+	// accepted.
 	Disabled bool
 
 	// HTTPClient overrides the bounded fetch client. When set, the caller owns
@@ -86,11 +86,11 @@ type clientMetadataDocument struct {
 }
 
 // ClientMetadataPolicy bounds what a fetched Client ID Metadata Document may
-// claim. It mirrors the dynamic client registration policy so a document can
-// never widen its own access beyond what the authorization server serves.
+// claim, so a document can never widen its own access beyond what the
+// authorization server serves.
 type ClientMetadataPolicy struct {
 	// Audience is the resource the authorization server serves. Every resolved
-	// client is whitelisted for it, matching registered clients.
+	// client may request it.
 	Audience string
 	// AllowedScopes is the set of scopes the server serves. A document that
 	// declares no scope may request all of them.
@@ -107,7 +107,6 @@ type ClientIDMetadataFetcher struct {
 	cacheTTL      time.Duration
 	audience      string
 	allowedScopes []string
-	allowed       map[string]struct{}
 	now           func() time.Time
 
 	cache   *clientMetadataCache
@@ -137,7 +136,6 @@ func NewClientIDMetadataFetcher(cfg ClientIDMetadataConfig, policy ClientMetadat
 		cacheTTL:      cfg.CacheTTL,
 		audience:      policy.Audience,
 		allowedScopes: append([]string{}, policy.AllowedScopes...),
-		allowed:       scopeSet(policy.AllowedScopes),
 		now:           now,
 		cache:         newClientMetadataCache(now),
 		fetches:       newSharedMetadataFetches(),
@@ -335,7 +333,7 @@ func (f *ClientIDMetadataFetcher) clientFromDocument(clientID string, document c
 	// Scope claims are intersected with what the server serves, so a document
 	// cannot widen its own access. A document without a scope claim may request any
 	// served scope, and the user still approves what is granted.
-	scopes, _, err := normalizeScopesWithDefault(document.Scope, f.allowedScopes, f.allowedScopes, f.allowed)
+	scopes, err := clientScopes(document.Scope, f.allowedScopes)
 	if err != nil {
 		return storage.Client{}, fmt.Errorf("client metadata: %w", err)
 	}

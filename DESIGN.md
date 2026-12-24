@@ -40,7 +40,7 @@ The kit deliberately does **not**:
 | Decision | Choice | Rationale |
 |---|---|---|
 | **MCP SDK** | `github.com/modelcontextprotocol/go-sdk` v1.5.0+ (official) | Anthropic-maintained, ecosystem direction, Vorrent's cycle-1 lessons (TQ-01..03, OG-04..05, FP-01) already proven against it. skills-mcp migrates from `mark3labs/mcp-go` as part of adopting the kit. |
-| **OAuth library** | `authelia.com/provider/oauth2` v0.4+ | Actively maintained Fosite fork with PKCE, dynamic registration, refresh rotation, and `authelia.com/provider/jose` (no `go-jose/v3`). |
+| **OAuth library** | `authelia.com/provider/oauth2` v0.4+ | Actively maintained Fosite fork with PKCE, refresh rotation, and `authelia.com/provider/jose` (no `go-jose/v3`). |
 | **JWS library** | `github.com/go-jose/go-jose/v3` | Both reference servers use it. |
 | **Database access** | `entgo.io/ent` v0.14+ | Both reference servers use it. Storage is behind an interface so non-Ent consumers can plug in, but the Ent adapter is the supported path. |
 | **HTTP framework** | None (stdlib `http.Handler`) | Each consumer mounts in its own framework. |
@@ -67,7 +67,8 @@ mcp-kit/
 ├── oauth/                              # OAuth 2.1 server
 │   ├── config.go                       # Config struct + sane defaults
 │   ├── provider.go                     # New() — constructs Fosite provider with our compose
-│   ├── handlers.go                     # /authorize, /token, /register, /revoke as http.HandlerFuncs
+│   ├── handlers.go                     # /authorize, /token, /revoke as http.HandlerFuncs
+│   ├── client_credentials.go           # Client credentials grant, off without a resolver
 │   ├── middleware.go                   # Bearer middleware (OAuth + PAT, canonical envelopes)
 │   ├── metadata_url.go                 # RFC 9728 protected-resource metadata URL derivation
 │   ├── token_validator.go              # TokenValidator interface + impl
@@ -201,7 +202,7 @@ func (s *Server) Handler() http.Handler
 
 ### `oauth.Config` and `oauth.New()`
 
-The OAuth provider. Owns the entire flow: register → authorize → token → refresh → revoke.
+The OAuth provider. Owns the entire flow: authorize → token → refresh → revoke.
 
 ```go
 package oauth
@@ -223,7 +224,13 @@ type Config struct {
     RefreshTokenLifespan time.Duration
     // AuthorizationCodeLifespan defaults to 10m.
     AuthorizationCodeLifespan time.Duration
+
+    // ClientCredentials turns on the client credentials grant. Nil leaves it off.
+    ClientCredentials ClientSubjectResolver
 }
+
+// ClientSubjectResolver returns the user that a confidential client acts as.
+type ClientSubjectResolver func(ctx context.Context, clientID string) (Subject, error)
 
 type Provider struct { /* unexported */ }
 
@@ -232,7 +239,7 @@ func New(cfg Config) (*Provider, error)
 func (p *Provider) OAuth2Provider() fosite.OAuth2Provider
 func (p *Provider) AuthorizeHandler(resolve SubjectResolver) http.Handler
 func (p *Provider) TokenHandler() http.Handler
-func (p *Provider) RegisterHandler() http.Handler
+func (p *Provider) RevokeHandler() http.Handler
 ```
 
 ### Interfaces consumers implement
@@ -395,7 +402,6 @@ func main() {
         Store:         myapp.NewOAuthStore(entClient),
         KeyManager:    myapp.NewOAuthKeyManager(entClient),
         AllowedScopes: []string{"mcp.read", "mcp.write", "offline_access"},
-        DefaultScopes: []string{"mcp.read", "offline_access"},
     })
     if err != nil { panic(err) }
 
@@ -564,3 +570,5 @@ The skills get the universal content. The kit gets the Go implementation. Larave
 | 2026-05-01 | Skills-mcp migrates first (largest delta) | Most of the OAuth gravity originates there; proves the kit against a complex consumer |
 | 2026-05-01 | Cycle methodology in skills + kit docs (universal); kit code Go-only | HaakCo runs MCP servers in non-Go languages too (Laravel) |
 | 2026-12-24 | Use the last good client metadata document for up to 24 hours while its host is failing | Clients are resolved on every token introspection, so an outage there signed users out. The cost is that a client withdrawn during an outage stays accepted until its host answers |
+| 2026-12-24 | Remove dynamic client registration; `cliauth` signs in with a configured client ID | MCP 2026-07-28 deprecates it in favour of metadata documents and clients created in advance. It let anyone write client rows. The cost is that clients which support neither need another way in, such as a personal access token |
+| 2026-12-24 | Client credentials grant, off unless the consumer supplies a user lookup | CI can sign in without a person through a standard grant. The client row is the only scope list, so there is one place to limit it, and requests for more are narrowed because the Go SDK asks for every advertised scope. The cost is that CI stores a long-lived secret |

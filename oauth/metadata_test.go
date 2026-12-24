@@ -56,7 +56,6 @@ func TestAuthorizationServerMetadataHandler(t *testing.T) {
 		Issuer:                "https://vorrent.example.test",
 		AuthorizationEndpoint: "https://vorrent.example.test/mcp-oauth/authorize",
 		TokenEndpoint:         "https://vorrent.example.test/mcp-oauth/token",
-		RegistrationEndpoint:  "https://vorrent.example.test/mcp-oauth/register",
 		Resource:              "https://vorrent.example.test/mcp",
 		ResourceMetadataURL:   "https://vorrent.example.test/.well-known/oauth-protected-resource/mcp",
 		ScopesSupported:       []string{"mcp.read", "mcp.write", "offline_access"},
@@ -72,7 +71,6 @@ func TestAuthorizationServerMetadataHandler(t *testing.T) {
 		Issuer                        string   `json:"issuer"`
 		AuthorizationEndpoint         string   `json:"authorization_endpoint"`
 		TokenEndpoint                 string   `json:"token_endpoint"`
-		RegistrationEndpoint          string   `json:"registration_endpoint"`
 		Resource                      string   `json:"resource"`
 		ResourceMetadataURL           string   `json:"resource_metadata"`
 		GrantTypesSupported           []string `json:"grant_types_supported"`
@@ -93,9 +91,6 @@ func TestAuthorizationServerMetadataHandler(t *testing.T) {
 	}
 	if body.TokenEndpoint != "https://vorrent.example.test/mcp-oauth/token" {
 		t.Fatalf("token_endpoint = %q", body.TokenEndpoint)
-	}
-	if body.RegistrationEndpoint != "https://vorrent.example.test/mcp-oauth/register" {
-		t.Fatalf("registration_endpoint = %q", body.RegistrationEndpoint)
 	}
 	if body.Resource != "https://vorrent.example.test/mcp" {
 		t.Fatalf("resource = %q", body.Resource)
@@ -120,5 +115,21 @@ func TestAuthorizationServerMetadataHandler(t *testing.T) {
 	}
 	if !slices.Equal(body.ScopesSupported, []string{"mcp.read", "mcp.write", "offline_access"}) {
 		t.Fatalf("scopes_supported = %#v", body.ScopesSupported)
+	}
+}
+
+func TestAuthorizationServerMetadataAdvertisesClientCredentials(t *testing.T) {
+	handler := oauth.AuthorizationServerMetadataHandler(oauth.AuthorizationServerMetadataConfig{ClientCredentialsSupported: true})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-authorization-server", nil))
+
+	var body struct {
+		GrantTypesSupported []string `json:"grant_types_supported"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatalf("decode metadata: %v", err)
+	}
+	if want := []string{"authorization_code", "refresh_token", "client_credentials"}; !slices.Equal(body.GrantTypesSupported, want) {
+		t.Errorf("grant_types_supported = %v, want %v", body.GrantTypesSupported, want)
 	}
 }
