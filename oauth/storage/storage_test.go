@@ -138,6 +138,30 @@ func TestStorageRefreshTokenRotation(t *testing.T) {
 	}
 }
 
+// Consumers revoke an app by marking all its rows inactive, which must also end
+// the grace period of a token used moments before.
+func TestStorageRevocationEndsGracePeriod(t *testing.T) {
+	memory := newTestMemoryStore(t)
+	store := storage.New(memory)
+	requester := newRequester("refresh-request", "refresh-subject", "openid", "skills.read")
+	if err := store.CreateRefreshTokenSession(t.Context(), "refresh", "", requester); err != nil {
+		t.Fatalf("CreateRefreshTokenSession() error = %v", err)
+	}
+	if err := store.RotateRefreshToken(t.Context(), requester.GetID(), "refresh"); err != nil {
+		t.Fatalf("RotateRefreshToken() error = %v", err)
+	}
+	if err := memory.SetSessionActive(t.Context(), storage.SessionTypeRefreshToken, "rotated:refresh", false); err != nil {
+		t.Fatalf("SetSessionActive() error = %v", err)
+	}
+
+	if _, err := store.GetRefreshTokenSession(t.Context(), "refresh", &oidcsession.DefaultSession{}); !errors.Is(err, oauth2.ErrInactiveToken) {
+		t.Errorf("GetRefreshTokenSession() error = %v, want ErrInactiveToken", err)
+	}
+	if err := store.RotateRefreshToken(t.Context(), requester.GetID(), "refresh"); !errors.Is(err, oauth2.ErrInactiveToken) {
+		t.Errorf("RotateRefreshToken() error = %v, want ErrInactiveToken", err)
+	}
+}
+
 // insertOnlyStore refuses to save a row twice, as a unique index does. Its first
 // refresh token stays active until both replicas have read it.
 type insertOnlyStore struct {

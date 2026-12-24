@@ -4,6 +4,13 @@ All notable changes to `mcp-kit` are documented here.
 
 The module is pre-1.0. Breaking API changes are allowed between minor versions and must include migration notes.
 
+## v0.8.1 - 2026-12-24
+
+### Security
+
+- Marking a sign-in's rows inactive now also ends the 30-second refresh-token grace period. A client whose access was
+  revoked that way could still refresh within that window. Rows deleted on revocation were not affected.
+
 ## v0.8.0 - 2026-12-24
 
 Fixes three OAuth regressions from v0.7.0, closes gaps against MCP 2026-07-28 and updates dependencies. Consumers that
