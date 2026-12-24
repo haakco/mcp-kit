@@ -30,7 +30,6 @@ type Config struct {
 	KeyManager *keys.Manager
 
 	AllowedScopes []string
-	DefaultScopes []string
 
 	AccessTokenLifespan   time.Duration
 	RefreshTokenLifespan  time.Duration
@@ -46,10 +45,15 @@ type Config struct {
 	Now                 func() time.Time
 
 	// ClientIDMetadata configures server-side resolution of Client ID Metadata
-	// Documents. The zero value enables it with bounded defaults, which is what
-	// MCP revision 2026-07-28 prefers; dynamic client registration remains
-	// available as the fallback.
+	// Documents. The zero value enables it with bounded defaults. When it is
+	// disabled, only clients in Store can sign in.
 	ClientIDMetadata ClientIDMetadataConfig
+
+	// ClientCredentials turns on the client credentials grant, which signs in a
+	// confidential client from Store without a person. Nil leaves it off. Set
+	// ClientCredentialsSupported with it, in oidc.DiscoveryConfig or in
+	// AuthorizationServerMetadataConfig.
+	ClientCredentials ClientSubjectResolver
 }
 
 func (c *Config) applyDefaults() error {

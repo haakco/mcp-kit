@@ -8,7 +8,7 @@ This methodology is the reusable QA loop for MCP servers built with `mcp-kit`. I
 
 At the end of each cycle, the team should know whether the deployed MCP server works for real clients:
 
-- OAuth discovery and dynamic client registration work.
+- OAuth discovery works, and the server resolves clients by metadata document and by stored client ID.
 - PKCE login and token exchange work.
 - Streamable HTTP handshake works.
 - Tools, resources, and prompts render and execute with valid JSON-RPC envelopes.
@@ -78,11 +78,11 @@ Each phase follows the same loop:
 
 ## Required Bootstrap Probe
 
-Every cycle needs a fresh OAuth client and bearer token unless the server runs in explicit local unauthenticated mode.
+Every cycle needs a known OAuth client and a fresh bearer token unless the server runs in explicit local unauthenticated mode.
 
 Bootstrap proves:
 
-- Dynamic registration accepts a public PKCE client.
+- The authorize endpoint accepts a public PKCE client that the server knows.
 - PKCE verifier/challenge generation is valid.
 - Authorization and consent preserve requested scopes.
 - Token exchange returns access and refresh tokens.

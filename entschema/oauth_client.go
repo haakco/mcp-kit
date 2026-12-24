@@ -7,7 +7,7 @@ import (
 	"entgo.io/ent/schema/mixin"
 )
 
-// OAuthClient provides fields for OAuth dynamic clients.
+// OAuthClient provides fields for OAuth clients.
 type OAuthClient struct {
 	mixin.Schema
 }

@@ -126,20 +126,11 @@ func Bearer(cfg BearerConfig) func(http.Handler) http.Handler {
 				writeBearerChallenge(w, cfg.ResourceMetadataURL, scopeHint, http.StatusUnauthorized)
 				return
 			}
-			_, request, err := cfg.Introspector.IntrospectToken(r.Context(), token, oauth2.AccessToken, cfg.SessionFactory())
-			if err != nil {
+			request, ok := validateAccessToken(r.Context(), cfg, token)
+			if !ok {
 				writeBearerChallenge(w, cfg.ResourceMetadataURL, scopeHint, http.StatusUnauthorized)
 				return
 			}
-			if !request.GetGrantedAudience().Has(cfg.ExpectedAudience) {
-				writeBearerChallenge(w, cfg.ResourceMetadataURL, scopeHint, http.StatusUnauthorized)
-				return
-			}
-			if expiresAt := request.GetSession().GetExpiresAt(oauth2.AccessToken); !expiresAt.IsZero() && expiresAt.Before(cfg.Now()) {
-				writeBearerChallenge(w, cfg.ResourceMetadataURL, scopeHint, http.StatusUnauthorized)
-				return
-			}
-
 			serve(w, r, contextWithOAuth(r.Context(), request))
 		})
 	}
@@ -245,6 +236,21 @@ func GetScopeTarget(ctx context.Context) string {
 func GetAuthSource(ctx context.Context) string {
 	value, _ := ctx.Value(contextKeyAuthSource).(string)
 	return value
+}
+
+// validateAccessToken returns the request a live access token for this server was
+// issued for.
+func validateAccessToken(ctx context.Context, cfg BearerConfig, token string) (oauth2.AccessRequester, bool) {
+	use, request, err := cfg.Introspector.IntrospectToken(ctx, token, oauth2.AccessToken, cfg.SessionFactory())
+	// The introspector also recognises refresh tokens, whatever it is asked for.
+	if err != nil || use == oauth2.RefreshToken {
+		return nil, false
+	}
+	if !request.GetGrantedAudience().Has(cfg.ExpectedAudience) {
+		return nil, false
+	}
+	expiresAt := request.GetSession().GetExpiresAt(oauth2.AccessToken)
+	return request, expiresAt.IsZero() || !expiresAt.Before(cfg.Now())
 }
 
 func validatePAT(ctx context.Context, validator TokenValidator, token string) (*PATAuthResult, bool) {

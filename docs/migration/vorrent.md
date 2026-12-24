@@ -1,10 +1,24 @@
 # Vorrent Migration Notes
 
-**Last verified:** 2026-09-26
+**Last verified:** 2026-12-24 (v0.9.0 steps read from the source, not yet applied)
 **Consumer repo:** `/Volumes/Dev/HaakCo/AiProjects/vorrent`
 **Vorrent migration commit:** `1d6b870d refactor: adopt shared mcp kit`
 **Vorrent closeout commits:** `224c52c6 test: close mcp media blocker coverage`; `3c2596d3 fix: include offline subtitle sidecars`; `f51e78be docs: update offline subtitle package status`
 **Kit version consumed:** `github.com/haakco/mcp-kit v0.6.0` (previous: `v0.3.1-0.20260501225920-376d0b3bc2da`)
+
+## v0.9.0 — dynamic client registration removed
+
+Vorrent stays on v0.8.x until it has another way to accept clients. Its only one today is the kit's registration
+handler. To upgrade:
+
+1. Resolve metadata documents. Vorrent runs its own provider, so call `oauth.NewClientIDMetadataFetcher(...)` once and
+   its `ResolveClient` when the client is not in the database. Set `ClientIDMetadataDocumentSupported` in the
+   authorization-server metadata.
+2. Decide how a session for such a client is stored. Vorrent's sessions point at a row in its client table, so it
+   probably needs one. This is not checked.
+3. Create rows for MCP clients without a metadata document, as in [Clients](new-server.md#clients).
+4. Delete `internal/api/mcp_oauth_register.go`, its route, and `RegistrationEndpoint` in
+   `internal/api/mcp_oauth_metadata.go`. Keep the existing client rows, or their users are signed out.
 
 ## v0.6.0 — MCP 2026-07-28 rollout
 
@@ -37,7 +51,7 @@ drops two `mcpkit.Config` fields.
 9. **Tests and probes.** Remove `initialize`, `notifications/initialized`, `ping`, and `Mcp-Session-Id` expectations.
    Rewrite the `PR-02`-style live probe around `server/discover` then `tools/list`.
 10. **CIMD.** Metadata documents are resolved by default. Set `oauth.ClientIDMetadata.Disabled` and
-    `oidc.DiscoveryConfig.ClientIDMetadataDocumentSupported = false` together if Vorrent must stay registration-only.
+    `oidc.DiscoveryConfig.ClientIDMetadataDocumentSupported = false` together if Vorrent must accept only stored clients.
 11. **Bearer challenge realm changed.** The invalid-token challenge is `Bearer realm="OAuth"`. It was
     `realm="mcp-kit"` up to `v0.5.9` and became `"OAuth"` in `v0.5.10`, so any test or probe that asserts the old
     realm fails after this upgrade. Vorrent's `TestRegisterMCPIfEnabled_UsesKitBearerChallenge` hit exactly this.
@@ -63,7 +77,7 @@ The migration moved transport and OAuth edge behavior into the kit while keeping
 - Kit origin middleware owns Origin validation.
 - Kit envelope middleware replaces Vorrent's local JSON-RPC envelope rewriter.
 - Kit OAuth metadata handlers serve the MCP protected-resource and authorization-server metadata.
-- Kit dynamic client registration handler serves `/mcp-oauth/register`.
+- Kit dynamic client registration handler serves `/mcp-oauth/register` (removed from the kit in `v0.9.0`).
 - Vorrent tools, resources, prompts, and service adapters stay in `internal/mcpserver`.
 
 ## Vorrent Adapters

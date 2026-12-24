@@ -8,7 +8,7 @@ There are no sessions. Clients on earlier revisions, which open with `initialize
 ## 1. Add the dependency
 
 ```bash
-go get github.com/haakco/mcp-kit@v0.8.0
+go get github.com/haakco/mcp-kit@v0.9.0
 go get github.com/modelcontextprotocol/go-sdk@v1.9.1
 ```
 
@@ -103,6 +103,82 @@ discovery.RegisterRoutes(mux, oidc.RouteConfig{
 
 `oauth/consent` owns the authorize endpoint's user-facing half: authenticate the browser session, show consent, then
 render the redirect. The bare `Provider.AuthorizeHandler` is a demo that grants whatever the resolver returns.
+
+### Clients
+
+The kit has no registration endpoint. A client can sign in if its `client_id` is the URL of a metadata document, which
+the kit fetches, or if your `storage.Store` returns it. Create rows for your own CLI and for MCP clients without a
+metadata document, for example at startup:
+
+```go
+storage.Client{
+    ID:              "my-cli",
+    Name:            "My CLI",
+    RedirectURIs:    []string{"http://127.0.0.1/callback"}, // no port: a loopback redirect matches any port
+    GrantTypes:      []string{"authorization_code", "refresh_token"},
+    ResponseTypes:   []string{"code"},
+    Scopes:          []string{"mcp.read"},
+    Audience:        []string{resourceURL},
+    IsPublic:        true,
+    TokenAuthMethod: "none",
+}
+```
+
+A CLI built on `cliauth` passes the same ID as `LoginOptions.ClientID`. The ID of a public client is not a secret, so
+always ask for consent for a client that redirects to loopback.
+
+### Sign-in without a person
+
+CI and services can sign in with the OAuth client credentials grant. It is off until you set a function that names the
+user a client acts as:
+
+```go
+oauth.Config{
+    // ...
+    ClientCredentials: func(ctx context.Context, clientID string) (oauth.Subject, error) {
+        owner, err := owners.ActiveOwner(ctx, clientID) // your lookup
+        if errors.Is(err, errNoActiveOwner) {
+            return oauth.Subject{}, oauth2.ErrUnauthorizedClient
+        }
+        if err != nil {
+            return oauth.Subject{}, fmt.Errorf("find client owner: %w", err)
+        }
+        return oauth.Subject{ID: owner.ID, Email: owner.Email}, nil
+    },
+}
+
+discovery.ClientCredentialsSupported = true // before discovery.RegisterRoutes, which copies the config
+
+capabilities := &mcp.ServerCapabilities{} // for mcp.ServerOptions.Capabilities
+capabilities.AddExtension(mcpkit.ExtensionOAuthClientCredentials, nil)
+```
+
+Create one row for each CI login. Show the secret once and store only its hash:
+
+```go
+storage.Client{
+    ID:               "ci-" + randomID,
+    Name:             "Release pipeline",
+    GrantTypes:       []string{"client_credentials"},
+    Scopes:           []string{"mcp.read"},
+    Audience:         []string{resourceURL}, // required, or the request gets invalid_target
+    ClientSecretHash: hash,                  // oauth.HashSecret(secret), with at most 72 bytes
+}
+```
+
+- The row's `Scopes` are the only limit. `Subject.GrantedScopes` is ignored here. A request for more scopes gets the ones
+  the row holds, and one that names none gets them all.
+- Public clients, which include every metadata document client, are refused.
+- The response has an access token and no refresh token. The client asks again when it expires.
+- Your function runs when a token is issued, not when it is used. A deleted row stops live tokens at once, but a disabled
+  owner or a narrower scope list does not until they expire. To stop those sooner, check the owner in the `Introspector`
+  that you pass to `BearerConfig`.
+- Changing a row's secret or grant types does not end its live tokens either. After a leak, delete the row, or change
+  the secret and then delete the client's `access_token` sessions.
+- Limit the request rate of the token and revocation endpoints. Checking a secret is slow on purpose, and the kit has no
+  limit of its own. A client ID is not a secret: these endpoints answer an unknown ID faster than a wrong secret.
+- If you require a consent record for each token, exempt these clients. No person approved them.
+- Errors other than OAuth errors reach the client as `server_error` without their text, so log them in your function.
 
 ## 6. CORS
 

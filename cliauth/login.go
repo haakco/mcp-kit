@@ -1,9 +1,7 @@
 package cliauth
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +17,10 @@ const defaultScope = "mcp.read"
 // LoginOptions configures a CLI OAuth helper.
 type LoginOptions struct {
 	Issuer string
+	// ClientID identifies this CLI to the issuer, which must already know it. It
+	// is sent as is. Only a new login needs it: refresh and logout use the client
+	// ID stored with the credentials.
+	ClientID string
 	// Resource is the URL of the MCP server the token is for, as its protected
 	// resource metadata names it. MCP requires clients to send it.
 	Resource   string
@@ -30,11 +32,12 @@ type LoginOptions struct {
 }
 
 // Endpoints contains OAuth endpoints discovered from the issuer or supplied by callers.
+// Any that is empty is looked up in the issuer's metadata. When Authorization and
+// Token are both supplied, a failed lookup only means that logout cannot revoke.
 type Endpoints struct {
 	Authorization string
 	Token         string
 	Revocation    string
-	Registration  string
 }
 
 // NewLogin returns a Login configured for issuer.
@@ -56,6 +59,7 @@ func NewLogin(opts LoginOptions) (*Login, error) {
 	}
 	return &Login{
 		Issuer:     strings.TrimRight(opts.Issuer, "/"),
+		ClientID:   opts.ClientID,
 		Resource:   opts.Resource,
 		Store:      store,
 		HTTPClient: opts.HTTPClient,
@@ -67,6 +71,8 @@ func NewLogin(opts LoginOptions) (*Login, error) {
 // Login orchestrates the OAuth/PKCE flow against an MCP server.
 type Login struct {
 	Issuer string
+	// ClientID is used by a new login; see LoginOptions.ClientID.
+	ClientID string
 	// Resource is the MCP server URL; see LoginOptions.Resource.
 	Resource   string
 	Store      *CredStore
@@ -89,12 +95,6 @@ type PasteOptions struct {
 	Scope string
 	In    io.Reader
 	Out   io.Writer
-}
-
-type dcrResponse struct {
-	ClientID     string   `json:"client_id"`
-	ClientSecret string   `json:"client_secret,omitempty"`
-	RedirectURIs []string `json:"redirect_uris"`
 }
 
 type tokenResponse struct {
@@ -120,16 +120,18 @@ func (l *Login) openURL(u string) error {
 }
 
 func (l *Login) endpoints(ctx context.Context) (Endpoints, error) {
-	if !l.Endpoints.complete() {
+	if l.discovered == nil && (!l.Endpoints.canSignIn() || l.Endpoints.Revocation == "") {
 		discovered, err := discoverMetadata(ctx, l.httpClient(), l.Issuer)
-		if err != nil {
+		switch {
+		case err == nil:
+			l.discovered = &discovered
+			l.Endpoints = l.Endpoints.merge(discovered.endpoints())
+		case !l.Endpoints.canSignIn():
 			return Endpoints{}, err
 		}
-		l.discovered = &discovered
-		l.Endpoints = l.Endpoints.merge(discovered.endpoints())
-		if !l.Endpoints.complete() {
-			return Endpoints{}, errors.New("issuer metadata missing required OAuth endpoints")
-		}
+	}
+	if !l.Endpoints.canSignIn() {
+		return Endpoints{}, errors.New("issuer metadata missing required OAuth endpoints")
 	}
 	if err := l.Endpoints.validate(l.Issuer); err != nil {
 		return Endpoints{}, err
@@ -221,12 +223,11 @@ type authRequest struct {
 }
 
 func (l *Login) prepareAuthRequest(ctx context.Context, port int, scope string) (*authRequest, error) {
+	if l.ClientID == "" {
+		return nil, errors.New("cliauth: ClientID is required to log in")
+	}
 	redirectURI := fmt.Sprintf("http://127.0.0.1:%d/callback", port)
 	endpoints, err := l.endpoints(ctx)
-	if err != nil {
-		return nil, err
-	}
-	clientID, err := l.ensureRegistered(ctx, endpoints, redirectURI, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -244,11 +245,11 @@ func (l *Login) prepareAuthRequest(ctx context.Context, port int, scope string) 
 		expected.issuerRequired = l.discovered.IssuerParameterSupported
 	}
 	return &authRequest{
-		ClientID:    clientID,
+		ClientID:    l.ClientID,
 		RedirectURI: redirectURI,
 		Expected:    expected,
 		URL: buildAuthorizeURL(endpoints.Authorization, authorizeParams{
-			clientID: clientID, redirectURI: redirectURI, scope: scope, state: state, challenge: pkce.Challenge, resource: l.Resource,
+			clientID: l.ClientID, redirectURI: redirectURI, scope: scope, state: state, challenge: pkce.Challenge, resource: l.Resource,
 		}),
 		Verifier: pkce.Verifier,
 	}, nil
@@ -308,61 +309,6 @@ func (l *Login) Logout(ctx context.Context) error {
 	return l.Store.DeleteHost(host)
 }
 
-func (l *Login) ensureRegistered(ctx context.Context, endpoints Endpoints, redirectURI, scope string) (string, error) {
-	host, err := HostFromIssuer(l.Issuer)
-	if err != nil {
-		return "", err
-	}
-	creds, err := l.Store.LoadHost(host)
-	if err == nil && creds.ClientID != "" && creds.Issuer == l.Issuer && containsString(creds.RedirectURIs, redirectURI) {
-		return creds.ClientID, nil
-	}
-	if err != nil && !errors.Is(err, ErrNotLoggedIn) {
-		return "", err
-	}
-	body, err := json.Marshal(map[string]any{
-		"redirect_uris":              []string{redirectURI},
-		"client_name":                "mcp-kit CLI",
-		"application_type":           "native",
-		"grant_types":                []string{"authorization_code", "refresh_token"},
-		"response_types":             []string{"code"},
-		"token_endpoint_auth_method": "none",
-		"scope":                      scope,
-	})
-	if err != nil {
-		return "", fmt.Errorf("marshal dcr: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoints.Registration, bytes.NewReader(body))
-	if err != nil {
-		return "", fmt.Errorf("build dcr request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := l.httpClient().Do(req)
-	if err != nil {
-		return "", fmt.Errorf("dcr request: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode/100 != 2 {
-		respBody, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("dcr failed: %s: %s", resp.Status, strings.TrimSpace(string(respBody)))
-	}
-	var dcr dcrResponse
-	if err := json.NewDecoder(resp.Body).Decode(&dcr); err != nil {
-		return "", fmt.Errorf("decode dcr: %w", err)
-	}
-	if dcr.ClientID == "" {
-		return "", errors.New("dcr response missing client_id")
-	}
-	stored, _ := l.Store.LoadHost(host)
-	stored.Issuer = l.Issuer
-	stored.ClientID = dcr.ClientID
-	stored.RedirectURIs = append([]string{}, dcr.RedirectURIs...)
-	if err := l.Store.SaveHost(host, stored); err != nil {
-		return "", err
-	}
-	return dcr.ClientID, nil
-}
-
 func writePasteInstructions(out io.Writer, authorizeURL string) error {
 	lines := []string{
 		"Open this URL in any browser:",
@@ -408,14 +354,15 @@ func (l *Login) exchangeAndSave(ctx context.Context, p exchangeParams) error {
 	if err != nil {
 		return err
 	}
-	stored, _ := l.Store.LoadHost(host)
-	stored.Issuer = l.Issuer
-	stored.ClientID = p.ClientID
-	stored.AccessToken = tok.AccessToken
-	if tok.RefreshToken != "" {
-		stored.RefreshToken = tok.RefreshToken
+	// Nothing is kept from an earlier login: its refresh token may belong to
+	// another client.
+	stored := Credentials{
+		Issuer:       l.Issuer,
+		ClientID:     p.ClientID,
+		AccessToken:  tok.AccessToken,
+		RefreshToken: tok.RefreshToken,
+		Scope:        p.Scope,
 	}
-	stored.Scope = p.Scope
 	if tok.ExpiresIn > 0 {
 		stored.ExpiresAt = time.Now().UTC().Add(time.Duration(tok.ExpiresIn) * time.Second)
 	}
@@ -457,13 +404,4 @@ func normalizeScope(scope string) string {
 		return defaultScope
 	}
 	return scope
-}
-
-func containsString(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
-	}
-	return false
 }

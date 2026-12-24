@@ -15,11 +15,13 @@ import (
 
 func main() {
 	issuer := flag.String("issuer", "http://localhost:8080", "OAuth issuer URL")
+	clientID := flag.String("client-id", "example-cli", "OAuth client ID that the issuer knows")
 	credPath := flag.String("cred-path", "", "credential file override")
 	flag.Parse()
 
 	login, err := cliauth.NewLogin(cliauth.LoginOptions{
 		Issuer:   *issuer,
+		ClientID: *clientID,
 		Resource: strings.TrimRight(*issuer, "/") + "/mcp",
 		CredPath: *credPath,
 		OpenURL: func(authURL string) error {

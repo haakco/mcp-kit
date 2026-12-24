@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -116,225 +114,18 @@ func (s *memoryKeyStore) DeleteExpiredSigningKeys(_ context.Context, now time.Ti
 	return deleted, nil
 }
 
-func TestRegisterPublicClient(t *testing.T) {
-	store := storage.NewMemoryStore()
-	provider := newTestProvider(t, store)
+func TestProviderServesNoRegistrationEndpoint(t *testing.T) {
+	server := newOAuthTestServer(newTestProvider(t, storage.NewMemoryStore()))
+	defer server.Close()
 
-	request := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{
-		"client_name":"Inspector",
-		"redirect_uris":["http://127.0.0.1:9999/callback"],
-		"grant_types":["authorization_code","refresh_token"],
-		"response_types":["code"],
-		"token_endpoint_auth_method":"none",
-		"scope":"openid mcp.read"
-	}`))
-	request.Header.Set("Content-Type", "application/json")
-	response := httptest.NewRecorder()
-
-	provider.RegisterHandler().ServeHTTP(response, request)
-
-	if response.Code != http.StatusCreated {
-		t.Fatalf("status = %d, want 201; body=%s", response.Code, response.Body.String())
-	}
-	var payload map[string]any
-	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
-		t.Fatalf("decode registration response: %v", err)
-	}
-	clientID, _ := payload["client_id"].(string)
-	if clientID == "" {
-		t.Fatalf("response missing client_id: %#v", payload)
-	}
-	if _, ok := payload["client_secret"]; ok {
-		t.Fatalf("public client response includes secret: %#v", payload)
-	}
-	if got := payload["token_endpoint_auth_method"]; got != "none" {
-		t.Fatalf("auth method = %#v, want none", got)
-	}
-	if got := payload["scope"]; got != "openid mcp.read" {
-		t.Fatalf("scope = %#v, want openid mcp.read", got)
-	}
-
-	client, err := store.GetClient(t.Context(), clientID)
+	response, err := http.Post(server.URL+"/oauth/register", "application/json",
+		strings.NewReader(`{"redirect_uris":["http://127.0.0.1/callback"]}`))
 	if err != nil {
-		t.Fatalf("GetClient() error = %v", err)
+		t.Fatalf("POST register: %v", err)
 	}
-	if !client.IsPublic {
-		t.Fatal("stored client IsPublic = false, want true")
-	}
-	if len(client.Audience) != 1 || client.Audience[0] != "https://mcp.example.test/mcp" {
-		t.Fatalf("stored audience = %#v, want issuer /mcp", client.Audience)
-	}
-}
-
-func TestRegisterPublicClientIgnoresUnknownMetadata(t *testing.T) {
-	store := storage.NewMemoryStore()
-	provider := newTestProvider(t, store)
-
-	request := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{
-		"client_name":"Inspector",
-		"redirect_uris":["http://127.0.0.1:9999/callback"],
-		"grant_types":["authorization_code","refresh_token"],
-		"response_types":["code"],
-		"token_endpoint_auth_method":"none",
-		"scope":"openid mcp.read",
-		"client_uri":"http://localhost:6274",
-		"contacts":["dev@example.com"],
-		"software_id":"mcp-inspector",
-		"software_version":"1.0.0",
-		"application_type":"native"
-	}`))
-	request.Header.Set("Content-Type", "application/json")
-	response := httptest.NewRecorder()
-
-	provider.RegisterHandler().ServeHTTP(response, request)
-
-	if response.Code != http.StatusCreated {
-		t.Fatalf("status = %d, want 201; body=%s", response.Code, response.Body.String())
-	}
-	if strings.Contains(response.Body.String(), "client_uri") {
-		t.Fatalf("registration response leaked unsupported metadata: %s", response.Body.String())
-	}
-}
-
-func TestRegisterDefaultsOmittedScopeToProviderDefaultScopes(t *testing.T) {
-	store := storage.NewMemoryStore()
-	provider := newTestProvider(t, store)
-
-	request := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{
-		"client_name":"Codex",
-		"redirect_uris":["http://127.0.0.1:59771/callback"],
-		"grant_types":["authorization_code","refresh_token"],
-		"response_types":["code"],
-		"token_endpoint_auth_method":"none"
-	}`))
-	request.Header.Set("Content-Type", "application/json")
-	response := httptest.NewRecorder()
-
-	provider.RegisterHandler().ServeHTTP(response, request)
-
-	if response.Code != http.StatusCreated {
-		t.Fatalf("status = %d, want 201; body=%s", response.Code, response.Body.String())
-	}
-	var payload map[string]any
-	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
-		t.Fatalf("decode registration response: %v", err)
-	}
-	if got := payload["scope"]; got != "openid mcp.read offline_access" {
-		t.Fatalf("scope = %#v, want provider default scopes", got)
-	}
-
-	clientID, _ := payload["client_id"].(string)
-	client, err := store.GetClient(t.Context(), clientID)
-	if err != nil {
-		t.Fatalf("GetClient() error = %v", err)
-	}
-	if got := strings.Join(client.Scopes, " "); got != "openid mcp.read offline_access" {
-		t.Fatalf("stored scopes = %q, want provider default scopes", got)
-	}
-}
-
-func TestRegistrationHandlerCanDefaultPublicClientAuth(t *testing.T) {
-	store := storage.NewMemoryStore()
-	handler := oauth.NewRegistrationHandler(oauth.RegistrationConfig{
-		Store:                          store,
-		AllowedScopes:                  []string{"mcp.read", "mcp.write", "offline_access"},
-		DefaultScopes:                  []string{"mcp.read", "mcp.write", "offline_access"},
-		Audience:                       "https://mcp.example.test/mcp",
-		DefaultTokenEndpointAuthMethod: "none",
-		DefaultGrantTypes:              []string{"authorization_code", "refresh_token"},
-		DefaultResponseTypes:           []string{"code"},
-		ClientIDPrefix:                 "mcp-",
-	})
-
-	request := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{
-		"redirect_uris":["http://127.0.0.1/callback"]
-	}`))
-	response := httptest.NewRecorder()
-
-	handler.ServeHTTP(response, request)
-
-	if response.Code != http.StatusCreated {
-		t.Fatalf("status = %d, want 201; body=%s", response.Code, response.Body.String())
-	}
-	var payload map[string]any
-	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if got := payload["scope"]; got != "mcp.read mcp.write offline_access" {
-		t.Fatalf("scope = %#v, want default scopes", got)
-	}
-	clientID, _ := payload["client_id"].(string)
-	if !strings.HasPrefix(clientID, "mcp-") {
-		t.Fatalf("client_id = %q, want mcp- prefix", clientID)
-	}
-	if got := payload["token_endpoint_auth_method"]; got != "none" {
-		t.Fatalf("token_endpoint_auth_method = %#v, want none", got)
-	}
-	if got := stringSliceFromPayload(t, payload, "grant_types"); !slices.Equal(got, []string{"authorization_code", "refresh_token"}) {
-		t.Fatalf("grant_types = %#v, want authorization_code refresh_token", got)
-	}
-	if got := stringSliceFromPayload(t, payload, "response_types"); !slices.Equal(got, []string{"code"}) {
-		t.Fatalf("response_types = %#v, want code", got)
-	}
-	if _, ok := payload["client_secret"]; ok {
-		t.Fatalf("public registration returned client_secret: %#v", payload)
-	}
-	client, err := store.GetClient(t.Context(), clientID)
-	if err != nil {
-		t.Fatalf("GetClient() error = %v", err)
-	}
-	if !client.IsPublic {
-		t.Fatal("stored client IsPublic = false, want true")
-	}
-	if client.ClientSecretHash != "" {
-		t.Fatalf("stored client secret hash = %q, want empty", client.ClientSecretHash)
-	}
-	if client.TokenAuthMethod != "none" {
-		t.Fatalf("stored token auth method = %q, want none", client.TokenAuthMethod)
-	}
-}
-
-func stringSliceFromPayload(t *testing.T, payload map[string]any, field string) []string {
-	t.Helper()
-
-	raw, ok := payload[field].([]any)
-	if !ok {
-		t.Fatalf("%s = %#v, want array", field, payload[field])
-	}
-	values := make([]string, 0, len(raw))
-	for _, item := range raw {
-		value, ok := item.(string)
-		if !ok {
-			t.Fatalf("%s contains %#v, want string", field, item)
-		}
-		values = append(values, value)
-	}
-	return values
-}
-
-func TestRegisterRejectsUnsafeRedirectSchemes(t *testing.T) {
-	store := storage.NewMemoryStore()
-	provider := newTestProvider(t, store)
-
-	for _, redirectURI := range []string{"javascript:alert(1)", "data:text/html,hi", "file:///tmp/callback", "http://example.com/callback"} {
-		t.Run(redirectURI, func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{
-				"client_name":"Unsafe",
-				"redirect_uris":[`+strconv.Quote(redirectURI)+`],
-				"grant_types":["authorization_code"],
-				"response_types":["code"],
-				"token_endpoint_auth_method":"none",
-				"scope":"openid mcp.read"
-			}`))
-			request.Header.Set("Content-Type", "application/json")
-			response := httptest.NewRecorder()
-
-			provider.RegisterHandler().ServeHTTP(response, request)
-
-			if response.Code != http.StatusBadRequest {
-				t.Fatalf("status = %d, want 400; body=%s", response.Code, response.Body.String())
-			}
-		})
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", response.StatusCode)
 	}
 }
 
@@ -851,18 +642,17 @@ func newTestProviderWithConfig(t *testing.T, store storage.Store, cfg oauth.Conf
 	cfg.Store = store
 	cfg.KeyManager = manager
 	cfg.AllowedScopes = []string{"openid", "mcp.read", "mcp.write", "offline_access"}
-	cfg.DefaultScopes = []string{"openid", "mcp.read", "offline_access"}
 	provider, err := oauth.New(oauth.Config{
 		Issuer:              cfg.Issuer,
 		Secret:              cfg.Secret,
 		Store:               cfg.Store,
 		KeyManager:          cfg.KeyManager,
 		AllowedScopes:       cfg.AllowedScopes,
-		DefaultScopes:       cfg.DefaultScopes,
 		AuditEmitter:        cfg.AuditEmitter,
 		RefreshReplayWindow: cfg.RefreshReplayWindow,
 		Now:                 cfg.Now,
 		ClientIDMetadata:    cfg.ClientIDMetadata,
+		ClientCredentials:   cfg.ClientCredentials,
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)

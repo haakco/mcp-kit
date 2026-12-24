@@ -218,6 +218,55 @@ func TestClientIDMetadataRejectsInvalidDocuments(t *testing.T) {
 			wantErr: "fragment",
 		},
 		{
+			name: "script redirect uri",
+			body: fmt.Sprintf(
+				`{"client_id":%q,"client_name":"x","redirect_uris":["javascript:alert(1)"]}`, metadata.clientID()),
+			wantErr: "not supported",
+		},
+		{
+			name: "data redirect uri",
+			body: fmt.Sprintf(
+				`{"client_id":%q,"client_name":"x","redirect_uris":["data:text/html,hi"]}`, metadata.clientID()),
+			wantErr: "not supported",
+		},
+		{
+			name: "file redirect uri",
+			body: fmt.Sprintf(
+				`{"client_id":%q,"client_name":"x","redirect_uris":["file:///tmp/callback"]}`, metadata.clientID()),
+			wantErr: "not supported",
+		},
+		{
+			name: "logo over plain http",
+			body: fmt.Sprintf(
+				`{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"],"logo_uri":"http://assets.example.test/logo.png"}`, metadata.clientID()),
+			wantErr: "logo_uri",
+		},
+		{
+			name: "logo without a host",
+			body: fmt.Sprintf(
+				`{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"],"logo_uri":"https://:443/logo.png"}`, metadata.clientID()),
+			wantErr: "logo_uri",
+		},
+		{
+			name: "logo with user info",
+			body: fmt.Sprintf(
+				`{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"],"logo_uri":"https://user:pass@assets.example.test/logo.png"}`, metadata.clientID()),
+			wantErr: "logo_uri",
+		},
+		{
+			name: "logo with a fragment",
+			body: fmt.Sprintf(
+				`{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"],"logo_uri":"https://assets.example.test/logo.png#x"}`, metadata.clientID()),
+			wantErr: "logo_uri",
+		},
+		{
+			name: "overlong logo",
+			body: fmt.Sprintf(
+				`{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"],"logo_uri":"https://assets.example.test/%s"}`,
+				metadata.clientID(), strings.Repeat("a", 2049)),
+			wantErr: "logo_uri",
+		},
+		{
 			name: "no authorization_code grant",
 			body: fmt.Sprintf(
 				`{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"],"grant_types":["client_credentials","refresh_token"]}`,
@@ -502,8 +551,8 @@ func TestProviderRejectsUnknownClientWithMetadataDisabled(t *testing.T) {
 	}
 }
 
-// TestProviderResolvesMetadataClientByDefault guards the spec preference: MCP
-// 2026-07-28 puts Client ID Metadata Documents ahead of dynamic registration.
+// TestProviderResolvesMetadataClientByDefault guards the only way that a client
+// the consumer does not know can sign in.
 func TestProviderResolvesMetadataClientByDefault(t *testing.T) {
 	metadata := newMetadataServer(t)
 	provider := newTestProviderWithConfig(t, storage.NewMemoryStore(), oauth.Config{

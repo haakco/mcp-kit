@@ -124,6 +124,13 @@ func TestDiscoveryAdvertisesIssuerParameter(t *testing.T) {
 	}
 }
 
+func TestDiscoveryOmitsRegistrationEndpoint(t *testing.T) {
+	doc := oidc.NewDiscoveryConfig("https://auth.example.test", nil).AuthorizationServerMetadata()
+	if endpoint, present := doc["registration_endpoint"]; present {
+		t.Fatalf("registration_endpoint = %v, want it absent", endpoint)
+	}
+}
+
 func TestDiscoveryRegisterRoutes(t *testing.T) {
 	cfg := oidc.NewDiscoveryConfig("https://auth.example.test", []string{"mcp.read"})
 	mux := http.NewServeMux()
@@ -178,7 +185,7 @@ func assertJSONField(t *testing.T, mux *http.ServeMux, path string, key string, 
 
 // TestDiscoveryAdvertisesClientIDMetadataDocuments guards the SEP-991 contract:
 // a server that resolves metadata documents must say so, since the client picks
-// its registration mechanism from this metadata.
+// how to identify itself from this metadata.
 func TestDiscoveryAdvertisesClientIDMetadataDocuments(t *testing.T) {
 	config := oidc.NewDiscoveryConfig("https://mcp.example.test", []string{"mcp.read"})
 
@@ -192,5 +199,24 @@ func TestDiscoveryAdvertisesClientIDMetadataDocuments(t *testing.T) {
 	config.ClientIDMetadataDocumentSupported = false
 	if _, present := config.OpenIDConfiguration()["client_id_metadata_document_supported"]; present {
 		t.Fatal("disabling metadata documents must drop the advertisement rather than send false")
+	}
+}
+
+func TestDiscoveryAdvertisesClientCredentialsOnlyWhenEnabled(t *testing.T) {
+	config := oidc.NewDiscoveryConfig("https://mcp.example.test", []string{"mcp.read"})
+	for enabled, want := range map[bool][]string{
+		false: {"authorization_code", "refresh_token"},
+		true:  {"authorization_code", "refresh_token", "client_credentials"},
+	} {
+		config.ClientCredentialsSupported = enabled
+		doc := config.AuthorizationServerMetadata()
+		if got := doc["grant_types_supported"]; !reflect.DeepEqual(got, want) {
+			t.Errorf("enabled = %t: grant_types_supported = %v, want %v", enabled, got, want)
+		}
+		// Confidential clients also use these methods with an authorization code.
+		methods := []string{"none", "client_secret_basic", "client_secret_post"}
+		if got := doc["token_endpoint_auth_methods_supported"]; !reflect.DeepEqual(got, methods) {
+			t.Errorf("enabled = %t: token_endpoint_auth_methods_supported = %v, want %v", enabled, got, methods)
+		}
 	}
 }

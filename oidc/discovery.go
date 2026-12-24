@@ -21,7 +21,6 @@ type DiscoveryConfig struct {
 	TokenEndpoint         string
 	JWKSEndpoint          string
 	RevocationEndpoint    string
-	RegistrationEndpoint  string
 	ScopesSupported       []string
 
 	// ClientIDMetadataDocumentSupported advertises SEP-991 Client ID Metadata
@@ -29,6 +28,11 @@ type DiscoveryConfig struct {
 	// resolves metadata documents by default; set it false when the provider is
 	// built with oauth.ClientIDMetadataConfig{Disabled: true}.
 	ClientIDMetadataDocumentSupported bool
+
+	// ClientCredentialsSupported advertises the client credentials grant. Set it
+	// when the provider is built with oauth.Config.ClientCredentials, and before
+	// calling RegisterRoutes, which copies the config.
+	ClientCredentialsSupported bool
 }
 
 // ProtectedResourceMetadata is RFC 9728 protected resource metadata.
@@ -56,7 +60,6 @@ func NewDiscoveryConfig(issuerURL string, scopes []string) DiscoveryConfig {
 		TokenEndpoint:                     issuer + "/oauth/token",
 		JWKSEndpoint:                      issuer + "/.well-known/jwks.json",
 		RevocationEndpoint:                issuer + "/oauth/revoke",
-		RegistrationEndpoint:              issuer + "/oauth/register",
 		ScopesSupported:                   append([]string{}, scopes...),
 		ClientIDMetadataDocumentSupported: true,
 	}
@@ -71,7 +74,6 @@ func (d DiscoveryConfig) OpenIDConfiguration() map[string]any {
 		"token_endpoint":                        d.TokenEndpoint,
 		"jwks_uri":                              d.JWKSEndpoint,
 		"revocation_endpoint":                   d.RevocationEndpoint,
-		"registration_endpoint":                 d.RegistrationEndpoint,
 		"response_types_supported":              []string{"code"},
 		"response_modes_supported":              []string{"query"},
 		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
@@ -88,6 +90,9 @@ func (d DiscoveryConfig) OpenIDConfiguration() map[string]any {
 	}
 	if d.ResourceMetadataURL != "" {
 		doc["resource_metadata"] = d.ResourceMetadataURL
+	}
+	if d.ClientCredentialsSupported {
+		doc["grant_types_supported"] = []string{"authorization_code", "refresh_token", "client_credentials"}
 	}
 	if d.ClientIDMetadataDocumentSupported {
 		doc["client_id_metadata_document_supported"] = true

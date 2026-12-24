@@ -1,15 +1,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/haakco/mcp-kit/cliauth"
 	"github.com/haakco/mcp-kit/testkit"
 )
 
@@ -58,6 +62,74 @@ func TestMinimalServerDiscoveryAndToolsList(t *testing.T) {
 	if result["cacheScope"] != "private" {
 		t.Fatalf("cacheScope = %#v, want private", result["cacheScope"])
 	}
+}
+
+// TestMinimalServerSignsInCLI runs cliauth against the kit's own provider: a
+// browser login, an MCP call, a refresh and a second MCP call.
+func TestMinimalServerSignsInCLI(t *testing.T) {
+	server := httptest.NewUnstartedServer(nil)
+	issuer := "http://" + server.Listener.Addr().String()
+	t.Setenv("MCP_KIT_EXAMPLE_ISSUER", issuer)
+	handler, err := newHandler()
+	if err != nil {
+		t.Fatalf("newHandler() error = %v", err)
+	}
+	server.Config.Handler = handler
+	server.Start()
+	t.Cleanup(server.Close)
+
+	login, err := cliauth.NewLogin(cliauth.LoginOptions{
+		Issuer:   issuer,
+		ClientID: cliClientID,
+		Resource: issuer + "/mcp",
+		CredPath: filepath.Join(t.TempDir(), "credentials.json"),
+		OpenURL: func(authURL string) error {
+			go func() {
+				response, err := http.Get(authURL)
+				if err != nil {
+					t.Errorf("open authorize URL: %v", err)
+					return
+				}
+				_ = response.Body.Close()
+			}()
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewLogin() error = %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := login.RunLoopback(ctx, cliauth.LoopbackOptions{Scope: "mcp.read"}); err != nil {
+		t.Fatalf("RunLoopback() error = %v", err)
+	}
+	issued := assertCLIToken(t, login, issuer)
+
+	host, credentials, err := login.Store.LoadCurrent()
+	if err != nil {
+		t.Fatalf("LoadCurrent() error = %v", err)
+	}
+	credentials.ExpiresAt = time.Now().Add(-time.Minute)
+	if err := login.Store.SaveHost(host, credentials); err != nil {
+		t.Fatalf("SaveHost() error = %v", err)
+	}
+	if refreshed := assertCLIToken(t, login, issuer); refreshed == issued {
+		t.Fatal("the expired access token was not refreshed")
+	}
+}
+
+// assertCLIToken returns the stored login's access token once /mcp accepts it.
+func assertCLIToken(t *testing.T, login *cliauth.Login, issuer string) string {
+	t.Helper()
+
+	token, err := login.GetAccessToken(t.Context())
+	if err != nil {
+		t.Fatalf("GetAccessToken() error = %v", err)
+	}
+	if wire := testkit.Post(t, issuer+"/mcp", token, "tools/list", nil); wire.StatusCode != http.StatusOK {
+		t.Fatalf("tools/list status = %d, want 200; body=%s", wire.StatusCode, wire.Body)
+	}
+	return token
 }
 
 func TestMinimalServerRejectsMissingToken(t *testing.T) {

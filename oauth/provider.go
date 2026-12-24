@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"net/http"
 	"sync"
 	"time"
@@ -23,18 +24,14 @@ import (
 
 // Provider owns OAuth provider state and HTTP handlers.
 type Provider struct {
-	oauth         oauth2.Provider
-	store         storage.Store
-	issuer        string
-	audience      string
-	allowedScopes []string
-	defaultScopes []string
-	allowedScope  map[string]struct{}
-	auditEmitter  audit.Emitter
-	replayWindow  time.Duration
-	now           func() time.Time
-	replayCache   *refreshReplayCache
-	documents     storage.ClientMetadataResolver
+	oauth        oauth2.Provider
+	issuer       string
+	audience     string
+	auditEmitter audit.Emitter
+	replayWindow time.Duration
+	now          func() time.Time
+	replayCache  *refreshReplayCache
+	documents    storage.ClientMetadataResolver
 	// refreshTokenUsable asks shared storage whether a refresh token may still be
 	// presented.
 	refreshTokenUsable func(ctx context.Context, token string) bool
@@ -68,10 +65,7 @@ func New(cfg Config) (*Provider, error) {
 	}
 	documents := newClientMetadataResolver(cfg)
 	oauthStorage := storage.New(cfg.Store).WithClock(cfg.Now).WithClientMetadataResolver(documents)
-	oauthProvider := compose.Compose(
-		oauthConfig,
-		oauthStorage,
-		strategy,
+	factories := []compose.Factory{
 		compose.OAuth2AuthorizeExplicitFactory,
 		compose.OAuth2RefreshTokenGrantFactory,
 		compose.OpenIDConnectExplicitFactory,
@@ -79,21 +73,21 @@ func New(cfg Config) (*Provider, error) {
 		compose.OAuth2TokenIntrospectionFactory,
 		compose.OAuth2TokenRevocationFactory,
 		compose.OAuth2PKCEFactory,
-	)
+	}
+	if cfg.ClientCredentials != nil {
+		factories = append(factories, clientCredentialsFactory(cfg.ClientCredentials, cfg.Audience))
+	}
+	oauthProvider := compose.Compose(oauthConfig, oauthStorage, strategy, factories...)
 
 	return &Provider{
-		oauth:         oauthProvider,
-		store:         cfg.Store,
-		issuer:        cfg.Issuer,
-		audience:      cfg.Audience,
-		allowedScopes: append([]string{}, cfg.AllowedScopes...),
-		defaultScopes: append([]string{}, cfg.DefaultScopes...),
-		allowedScope:  scopeSet(cfg.AllowedScopes),
-		auditEmitter:  cfg.AuditEmitter,
-		replayWindow:  cfg.RefreshReplayWindow,
-		now:           cfg.Now,
-		replayCache:   newRefreshReplayCache(),
-		documents:     documents,
+		oauth:        oauthProvider,
+		issuer:       cfg.Issuer,
+		audience:     cfg.Audience,
+		auditEmitter: cfg.AuditEmitter,
+		replayWindow: cfg.RefreshReplayWindow,
+		now:          cfg.Now,
+		replayCache:  newRefreshReplayCache(),
+		documents:    documents,
 		refreshTokenUsable: func(ctx context.Context, token string) bool {
 			_, err := oauthStorage.GetRefreshTokenSession(ctx, strategy.RefreshTokenSignature(ctx, token), nil)
 			return err == nil
@@ -165,24 +159,6 @@ func newClientMetadataResolver(cfg Config) storage.ClientMetadataResolver {
 	)
 }
 
-// RegisterHandler returns the dynamic client registration handler.
-func (p *Provider) RegisterHandler() http.Handler {
-	return NewRegistrationHandler(RegistrationConfig{
-		Store:         p.store,
-		AllowedScopes: p.allowedScopes,
-		DefaultScopes: p.defaultScopes,
-		Audience:      p.audience,
-	})
-}
-
-func scopeSet(scopes []string) map[string]struct{} {
-	result := map[string]struct{}{}
-	for _, scope := range scopes {
-		result[scope] = struct{}{}
-	}
-	return result
-}
-
 type replayedTokenResponse struct {
 	body          []byte
 	header        http.Header
@@ -209,9 +185,14 @@ func newRefreshReplayCache() *refreshReplayCache {
 	return &refreshReplayCache{entries: map[string]replayedTokenResponse{}}
 }
 
-func refreshReplayKey(clientID string, refreshToken string) string {
-	sum := sha256.Sum256([]byte(clientID + "\x00" + refreshToken))
-	return hex.EncodeToString(sum[:])
+// refreshReplayKey identifies a refresh request. It starts with a digest of the
+// client and token, which audit events use to correlate a token's requests. The
+// client's credentials follow, because a cached answer skips client
+// authentication: only a request with the same credentials may get it.
+func refreshReplayKey(r *http.Request, clientID string, refreshToken string) string {
+	token := sha256.Sum256([]byte(clientID + "\x00" + refreshToken))
+	credentials := sha256.Sum256([]byte(r.Header.Get("Authorization") + "\x00" + r.PostForm.Get("client_secret")))
+	return hex.EncodeToString(token[:]) + hex.EncodeToString(credentials[:])
 }
 
 func (c *refreshReplayCache) replay(key string, now time.Time) (replayedTokenResponse, bool) {
@@ -234,10 +215,14 @@ func (c *refreshReplayCache) replay(key string, now time.Time) (replayedTokenRes
 	return cloneReplayedResponse(entry), true
 }
 
-func (c *refreshReplayCache) set(key string, entry replayedTokenResponse) {
+// set stores a response and drops the expired ones, which nobody asks for again.
+func (c *refreshReplayCache) set(key string, entry replayedTokenResponse, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	maps.DeleteFunc(c.entries, func(_ string, stored replayedTokenResponse) bool {
+		return !stored.expiresAt.After(now)
+	})
 	c.entries[key] = cloneReplayedResponse(entry)
 }
 

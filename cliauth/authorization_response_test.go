@@ -34,7 +34,9 @@ func pasteLogin(t *testing.T, fake *fakeAuthServer, login *cliauth.Login) error 
 func loopbackLogin(t *testing.T, login *cliauth.Login) (string, error) {
 	t.Helper()
 	pages := make(chan string, 1)
+	opened := false
 	login.OpenURL = func(authURL string) error {
+		opened = true
 		go func() {
 			page := ""
 			if response, err := http.Get(authURL); err == nil {
@@ -49,6 +51,9 @@ func loopbackLogin(t *testing.T, login *cliauth.Login) (string, error) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	err := login.RunLoopback(ctx, cliauth.LoopbackOptions{Scope: "mcp.read"})
+	if !opened {
+		return "", err
+	}
 	return <-pages, err
 }
 
@@ -158,7 +163,7 @@ func TestLoginRefusesUnusableMetadata(t *testing.T) {
 			if err := login.RunLoopback(ctx, cliauth.LoopbackOptions{}); err == nil {
 				t.Fatal("login used the metadata")
 			}
-			if opened || fake.dcrCalls != 0 {
+			if opened {
 				t.Fatal("login started before it checked the metadata")
 			}
 		})
@@ -178,7 +183,7 @@ func TestLoginKeepsIssuerRulesOnASecondAttempt(t *testing.T) {
 	}
 }
 
-func TestLoginSendsResourceAndApplicationType(t *testing.T) {
+func TestLoginSendsResourceAndClientID(t *testing.T) {
 	const resource = "https://mcp.example.test/mcp"
 	fake := newFakeAuthServer(t)
 	login, _ := newTestLogin(t, fake.server.URL)
@@ -199,8 +204,8 @@ func TestLoginSendsResourceAndApplicationType(t *testing.T) {
 		t.Fatalf("refresh: %v", err)
 	}
 
-	if got := fake.registration["application_type"]; got != "native" {
-		t.Errorf("registered application_type = %v, want native", got)
+	if got := fake.authorizeQuery.Get("client_id"); got != testClientID {
+		t.Errorf("authorize client_id = %q, want %q", got, testClientID)
 	}
 	if got := fake.authorizeQuery.Get("resource"); got != resource {
 		t.Errorf("authorize resource = %q, want %q", got, resource)
@@ -211,6 +216,9 @@ func TestLoginSendsResourceAndApplicationType(t *testing.T) {
 	for _, form := range fake.tokenForms {
 		if got := form.Get("resource"); got != resource {
 			t.Errorf("%s resource = %q, want %q", form.Get("grant_type"), got, resource)
+		}
+		if got := form.Get("client_id"); got != testClientID {
+			t.Errorf("%s client_id = %q, want %q", form.Get("grant_type"), got, testClientID)
 		}
 	}
 }
@@ -237,10 +245,6 @@ func TestLoginDiscoversMetadataInSpecOrder(t *testing.T) {
 			var requested []string
 			var issuer string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/register" {
-					http.Error(w, "stop here", http.StatusTeapot)
-					return
-				}
 				requested = append(requested, r.URL.Path)
 				if len(requested) < len(tt.want) {
 					http.NotFound(w, r)
@@ -248,7 +252,6 @@ func TestLoginDiscoversMetadataInSpecOrder(t *testing.T) {
 				}
 				if err := json.NewEncoder(w).Encode(map[string]any{
 					"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token",
-					"registration_endpoint":            "http://" + r.Host + "/register",
 					"code_challenge_methods_supported": []string{"S256"},
 				}); err != nil {
 					t.Errorf("encode metadata: %v", err)
@@ -258,9 +261,11 @@ func TestLoginDiscoversMetadataInSpecOrder(t *testing.T) {
 			issuer = server.URL + tt.issuerPath
 
 			login, _ := newTestLogin(t, issuer)
-			err := login.RunLoopback(t.Context(), cliauth.LoopbackOptions{})
-			if err == nil || !strings.Contains(err.Error(), "stop here") {
-				t.Fatalf("error = %v, want discovery to reach registration", err)
+			authorizeURL := ""
+			login.OpenURL = func(authURL string) error { authorizeURL = authURL; return nil }
+			err := login.RunPasteRedirect(t.Context(), cliauth.PasteOptions{In: strings.NewReader(""), Out: io.Discard})
+			if err == nil || !strings.HasPrefix(authorizeURL, issuer+"/authorize?") {
+				t.Fatalf("authorize URL = %q (error %v), want discovery to reach authorization", authorizeURL, err)
 			}
 			if strings.Join(requested, " ") != strings.Join(tt.want, " ") {
 				t.Fatalf("requested %v, want %v", requested, tt.want)

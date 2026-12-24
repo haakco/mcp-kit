@@ -4,6 +4,77 @@ All notable changes to `mcp-kit` are documented here.
 
 The module is pre-1.0. Breaking API changes are allowed between minor versions and must include migration notes.
 
+## v0.9.0 - 2026-12-24
+
+Dynamic client registration is gone. A client is now known by its metadata document or by a row that your server
+creates. CI and services can sign in with client credentials. Read the migration notes before you upgrade: a server that
+offers no other way in would lock its clients out.
+
+### Breaking changes
+
+- **OAuth provider.** Removed `oauth.Provider.RegisterHandler`, the `/register` route in `Provider.RegisterRoutes`,
+  `oauth.NewRegistrationHandler`, `RegistrationHandler`, `RegistrationConfig`, `ClientRegistrar` and
+  `oauth.Config.DefaultScopes`, which only registration used.
+- **Storage.** `storage.Store` no longer has `SaveClient`. `storage.MemoryStore` keeps it for tests and examples.
+- **Discovery.** Removed `RegistrationEndpoint` from `oidc.DiscoveryConfig` and `oauth.AuthorizationServerMetadataConfig`.
+  Metadata no longer has `registration_endpoint`.
+- **`cliauth`.** It signs in with a client ID that you configure and never registers one. Removed
+  `Endpoints.Registration` and `Credentials.RedirectURIs`.
+
+### Added
+
+- `cliauth.LoginOptions.ClientID` and `cliauth.Login.ClientID`. The value is sent as is. Only starting a login needs it:
+  refresh and logout use the client ID stored with the credentials, so existing logins keep working.
+- The OAuth client credentials grant, for confidential clients that your server creates. It is off until you set
+  `oauth.Config.ClientCredentials`, a `ClientSubjectResolver` that names the user a client acts as. See
+  [Sign-in without a person](docs/migration/new-server.md#sign-in-without-a-person).
+- `ClientCredentialsSupported` in `oidc.DiscoveryConfig` and `oauth.AuthorizationServerMetadataConfig` advertises the
+  grant, and `mcpkit.ExtensionOAuthClientCredentials` names the MCP extension for `server/discover`.
+
+### Security
+
+- A repeated refresh is answered from the `RefreshReplayWindow` cache only for a request with the same client
+  credentials. Someone with a used refresh token of a confidential client could get its live tokens without the
+  client's secret. Servers that leave the window at zero were not affected.
+- `cliauth` no longer follows a redirect from the token or revocation endpoint, which could send the refresh token to
+  another host. A redirect from the token endpoint is now an error.
+- `oauth.Bearer` refuses refresh tokens. It accepted one in place of an access token until that access token expired.
+
+### Fixed
+
+- The `RefreshReplayWindow` cache drops expired answers at the next refresh. It kept nearly all of them, with
+  their tokens, until a restart.
+- `cliauth` refreshes a login when the server does not advertise `registration_endpoint`.
+- A new `cliauth` login replaces all stored credentials of that host. When the response had no refresh token, it kept
+  the old one, which could belong to another client.
+- Audit events of the token endpoint name the client when it sends its ID with `client_secret_basic`.
+
+### Migration
+
+1. Create a public client for each CLI you ship. [Clients](docs/migration/new-server.md#clients) shows the fields. Do it
+   before users get the new CLI.
+2. Set `ClientID` wherever your CLI builds a `cliauth.LoginOptions` or `cliauth.Login` to log in. Without it, a login
+   fails before the browser opens.
+3. Keep metadata documents on, or create a client row for every MCP client you want to accept.
+4. Delete your registration route, its rate limit, and your `SaveClient` if nothing else uses it. Remove
+   `DefaultScopes` and `RegistrationEndpoint`.
+5. Keep the client rows that registration created. Tokens and refresh tokens refer to them, so deleting them signs
+   those users out.
+6. Release the server and its CLI together. A CLI built on `cliauth` v0.8.2 or earlier can neither log in nor refresh
+   once the server stops advertising `registration_endpoint`.
+7. Tell users of MCP clients that support only dynamic registration to configure a client ID or use a personal access
+   token.
+8. Always ask for consent for a public client that redirects to loopback, because any local program can use its ID.
+
+What each known consumer must change:
+
+| Consumer | Needed before v0.9.0 |
+|---|---|
+| skills | Create `skills-cli` and use it in both command-line tools. See [its notes](docs/migration/skills-mcp.md) |
+| vorrent | Stay on v0.8.x. It runs its own provider and accepts clients only through registration, so it must resolve metadata documents first. See [its notes](docs/migration/vorrent.md) |
+| meridian | Stay on v0.8.x. It turns metadata documents off on purpose and mounts `RegisterHandler`. It must create a client for `meridian-mcp`, set `ClientID` there, and decide how other MCP clients get one |
+| custd | Nothing. It does not use the OAuth packages |
+
 ## v0.8.2 - 2026-12-24
 
 Sign-in with Client ID Metadata Documents works for claude.ai, ChatGPT and VS Code, and survives an outage at the

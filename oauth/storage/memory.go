@@ -21,7 +21,8 @@ func NewMemoryStore() *MemoryStore {
 	}
 }
 
-// SaveClient stores or replaces an OAuth client.
+// SaveClient stores or replaces an OAuth client. Tests and examples use it to
+// set up clients; Store does not need it.
 func (s *MemoryStore) SaveClient(_ context.Context, client Client) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
