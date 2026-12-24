@@ -45,9 +45,18 @@ type fakeAuthServer struct {
 	exchanged   bool
 	refreshHits int
 	dcrCalls    int
-	// issOverrides the RFC 9207 `iss` the authorize endpoint sends. Empty means
-	// the server's own URL, which is the correct value.
+	// issOverride replaces the RFC 9207 `iss` the authorize endpoint sends. Empty
+	// means the server's own URL, which is the correct value.
 	issOverride string
+	omitIss     bool
+	// authorizeError makes the authorize endpoint refuse with this error code.
+	authorizeError string
+	// metadata overrides fields of the metadata document; nil removes a field.
+	metadata map[string]any
+	// registration, authorizeQuery and tokenForms record what the client sent.
+	registration   map[string]any
+	authorizeQuery url.Values
+	tokenForms     []url.Values
 }
 
 func newFakeAuthServer(t *testing.T) *fakeAuthServer {
@@ -61,12 +70,22 @@ func newFakeAuthServer(t *testing.T) *fakeAuthServer {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(map[string]any{
-			"authorization_endpoint": f.server.URL + "/oauth/authorize",
-			"token_endpoint":         f.server.URL + "/oauth/token",
-			"revocation_endpoint":    f.server.URL + "/oauth/revoke",
-			"registration_endpoint":  f.server.URL + "/oauth/register",
-		}); err != nil {
+		document := map[string]any{
+			"issuer":                                         f.server.URL,
+			"authorization_endpoint":                         f.server.URL + "/oauth/authorize",
+			"token_endpoint":                                 f.server.URL + "/oauth/token",
+			"revocation_endpoint":                            f.server.URL + "/oauth/revoke",
+			"registration_endpoint":                          f.server.URL + "/oauth/register",
+			"code_challenge_methods_supported":               []string{"S256"},
+			"authorization_response_iss_parameter_supported": true,
+		}
+		for field, value := range f.metadata {
+			document[field] = value
+			if value == nil {
+				delete(document, field)
+			}
+		}
+		if err := json.NewEncoder(w).Encode(document); err != nil {
 			t.Errorf("encode metadata response: %v", err)
 		}
 	})
@@ -79,6 +98,7 @@ func newFakeAuthServer(t *testing.T) *fakeAuthServer {
 			http.Error(w, "bad json", http.StatusBadRequest)
 			return
 		}
+		f.registration = body
 		if uris, _ := body["redirect_uris"].([]any); len(uris) > 0 {
 			f.redirectURI, _ = uris[0].(string)
 		}
@@ -96,6 +116,7 @@ func newFakeAuthServer(t *testing.T) *fakeAuthServer {
 	})
 	mux.HandleFunc("/oauth/authorize", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
+		f.authorizeQuery = r.URL.Query()
 		f.state = r.URL.Query().Get("state")
 		f.pkceChall = r.URL.Query().Get("code_challenge")
 		redirect := r.URL.Query().Get("redirect_uri")
@@ -106,9 +127,15 @@ func newFakeAuthServer(t *testing.T) *fakeAuthServer {
 		f.mu.Unlock()
 		callback, _ := url.Parse(redirect)
 		q := callback.Query()
-		q.Set("code", f.codeIssued)
+		if f.authorizeError == "" {
+			q.Set("code", f.codeIssued)
+		} else {
+			q.Set("error", f.authorizeError)
+		}
 		q.Set("state", f.state)
-		q.Set("iss", iss)
+		if !f.omitIss {
+			q.Set("iss", iss)
+		}
 		callback.RawQuery = q.Encode()
 		http.Redirect(w, r, callback.String(), http.StatusFound)
 	})
@@ -119,6 +146,7 @@ func newFakeAuthServer(t *testing.T) *fakeAuthServer {
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		f.tokenForms = append(f.tokenForms, r.PostForm)
 		switch r.Form.Get("grant_type") {
 		case "authorization_code":
 			if r.Form.Get("code") != f.codeIssued {

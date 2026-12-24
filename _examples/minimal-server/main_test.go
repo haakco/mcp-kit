@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/haakco/mcp-kit/mcpkit"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/haakco/mcp-kit/testkit"
 )
 
@@ -29,8 +31,8 @@ func TestMinimalServerDiscoveryAndToolsList(t *testing.T) {
 
 	// MCP 2026-07-28 has no initialize handshake: discovery is the first request.
 	discover := testkit.DiscoverURL(t, mcpURL, "example-token")
-	if len(discover.SupportedVersions) != 1 || discover.SupportedVersions[0] != mcpkit.ProtocolVersion {
-		t.Fatalf("supportedVersions = %v, want [%s]", discover.SupportedVersions, mcpkit.ProtocolVersion)
+	if !slices.Equal(discover.SupportedVersions, mcp.SupportedProtocolVersions()) {
+		t.Fatalf("supportedVersions = %v, want every revision the SDK serves", discover.SupportedVersions)
 	}
 
 	registered := testkit.ListToolsURL(t, mcpURL, "example-token")
@@ -71,8 +73,8 @@ func TestMinimalServerRejectsMissingToken(t *testing.T) {
 		t.Fatalf("status = %d, want 401", response.Code)
 	}
 	authHeader := response.Header().Get("WWW-Authenticate")
-	if strings.Contains(authHeader, `scope=`) {
-		t.Fatalf("WWW-Authenticate = %q, did not want scope hint on invalid_token challenge", authHeader)
+	if !strings.Contains(authHeader, `scope="mcp.read"`) {
+		t.Fatalf("WWW-Authenticate = %q, want the scope to request", authHeader)
 	}
 	if !strings.Contains(authHeader, `resource_metadata="http://localhost:8080/.well-known/oauth-protected-resource/mcp"`) {
 		t.Fatalf("WWW-Authenticate = %q, want path-specific resource metadata URL", authHeader)

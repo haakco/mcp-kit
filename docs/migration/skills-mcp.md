@@ -17,6 +17,7 @@ and raises the Go floor to 1.27.
 2. **Pin the revision and capabilities.** In `internal/server/server.go`, add to the `mcp.NewServer` options:
    `SupportedProtocolVersions: []string{mcpkit.ProtocolVersion}` and `Capabilities: &mcp.ServerCapabilities{}`. The
    explicit empty value stops the SDK advertising the deprecated default logging capability.
+   **Since v0.8.0:** remove `SupportedProtocolVersions` again, or clients on earlier revisions are refused.
 3. **Cache policy.** Add `SetCacheable: mcpkit.PrivateCache(mcpkit.DefaultCacheTTL)`. Every Skills result is
    authenticated and caller-varying. Do not use `public` to make a cache test pass.
 4. **Stateless transport.** The handler built in `Server.ConfigureKitServer`

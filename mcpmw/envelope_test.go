@@ -23,8 +23,8 @@ func TestEnvelope_RewritesPlainText400AsParseError(t *testing.T) {
 	rr := httptest.NewRecorder()
 	mw.ServeHTTP(rr, req)
 
-	if rr.Code != http.StatusOK {
-		t.Fatalf("expected status 200, got %d", rr.Code)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want the handler's 400", rr.Code)
 	}
 	if got := rr.Header().Get("Content-Type"); got != "application/json" {
 		t.Fatalf("expected Content-Type application/json, got %q", got)
@@ -181,6 +181,24 @@ func TestEnvelope_NullIDForMissingOrInvalidJSON(t *testing.T) {
 	}
 	if string(got.ID) != "null" {
 		t.Errorf("id = %s, want null", string(got.ID))
+	}
+}
+
+func TestEnvelope_ReportsUnsupportedProtocolVersion(t *testing.T) {
+	t.Parallel()
+
+	mw := Envelope(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "Bad Request: Unsupported protocol version (supported versions: 2026-07-28,2025-11-25)", http.StatusBadRequest)
+	}))
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"tools/list"}`))
+	req.Header.Set("Mcp-Protocol-Version", "2024-01-01")
+	rr := httptest.NewRecorder()
+	mw.ServeHTTP(rr, req)
+
+	want := `{"error":{"code":-32022,"data":{"supported":["2026-07-28","2025-11-25"],"requested":"2024-01-01"},` +
+		`"message":"Unsupported protocol version"},"id":7,"jsonrpc":"2.0"}`
+	if rr.Code != http.StatusBadRequest || rr.Body.String() != want {
+		t.Fatalf("response = %d %s, want 400 %s", rr.Code, rr.Body, want)
 	}
 }
 

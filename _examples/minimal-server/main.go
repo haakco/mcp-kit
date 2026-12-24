@@ -48,8 +48,7 @@ func newHandler() (http.Handler, error) {
 			// Explicit empty capabilities: without this the SDK advertises the
 			// historical default logging capability. Tool capabilities are still
 			// inferred from the handlers registered below.
-			Capabilities:              &mcp.ServerCapabilities{},
-			SupportedProtocolVersions: []string{mcpkit.ProtocolVersion},
+			Capabilities: &mcp.ServerCapabilities{},
 			// Results vary by caller because every request carries a bearer token.
 			SetCacheable: mcpkit.PrivateCache(mcpkit.DefaultCacheTTL),
 		},
@@ -66,8 +65,12 @@ func newHandler() (http.Handler, error) {
 	kitServer, err := mcpkit.New(mcpkit.Config{
 		Handler: mcp.NewStreamableHTTPHandler(
 			func(*http.Request) *mcp.Server { return sdkServer },
-			// Stateless is mandatory for 2026-07-28 over Streamable HTTP.
-			&mcp.StreamableHTTPOptions{Stateless: true},
+			&mcp.StreamableHTTPOptions{
+				// Mandatory for 2026-07-28 over Streamable HTTP.
+				Stateless: true,
+				// A client cancels a 2026-07-28 request by closing it.
+				PropagateRequestCancellation: true,
+			},
 		),
 		AllowedOrigins: []string{"http://localhost:8080"},
 		AllowLoopback:  true,

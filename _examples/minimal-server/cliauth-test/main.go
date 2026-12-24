@@ -20,6 +20,7 @@ func main() {
 
 	login, err := cliauth.NewLogin(cliauth.LoginOptions{
 		Issuer:   *issuer,
+		Resource: strings.TrimRight(*issuer, "/") + "/mcp",
 		CredPath: *credPath,
 		OpenURL: func(authURL string) error {
 			go followAuthorizeURL(authURL)

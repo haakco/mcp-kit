@@ -67,6 +67,7 @@ func (m *mockPATValidator) RecordUsage(_ context.Context, tokenID string) {
 func TestBearerRejects401WithWWWAuthenticate(t *testing.T) {
 	middleware := oauth.Bearer(oauth.BearerConfig{
 		Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{}},
+		ExpectedAudience:    "https://mcp.example.test/mcp",
 		ResourceMetadataURL: "https://mcp.example.test/.well-known/oauth-protected-resource",
 		RequiredScopes:      []string{"openid", "mcp.read", "mcp.write"},
 	})
@@ -88,8 +89,8 @@ func TestBearerRejects401WithWWWAuthenticate(t *testing.T) {
 	if !strings.Contains(authHeader, "resource_metadata=") {
 		t.Fatalf("WWW-Authenticate = %q, want resource metadata URL", authHeader)
 	}
-	if strings.Contains(authHeader, `scope=`) {
-		t.Fatalf("WWW-Authenticate = %q, did not want scope hint on invalid_token challenge", authHeader)
+	if !strings.Contains(authHeader, `scope="openid mcp.read mcp.write"`) {
+		t.Fatalf("WWW-Authenticate = %q, want the scopes to request", authHeader)
 	}
 	if !strings.Contains(authHeader, `error="invalid_token"`) {
 		t.Fatalf("WWW-Authenticate = %q, want invalid_token error", authHeader)
@@ -99,9 +100,10 @@ func TestBearerRejects401WithWWWAuthenticate(t *testing.T) {
 	}
 }
 
-func TestBearerInvalidTokenChallengeOmitsScopeHint(t *testing.T) {
+func TestBearerInvalidTokenChallengeNamesRequiredScopes(t *testing.T) {
 	middleware := oauth.Bearer(oauth.BearerConfig{
 		Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{}},
+		ExpectedAudience:    "https://mcp.example.test/mcp",
 		ResourceMetadataURL: "https://mcp.example.test/.well-known/oauth-protected-resource",
 		RequiredScopes:      []string{"mcp.read", "mcp.write"},
 	})
@@ -122,8 +124,8 @@ func TestBearerInvalidTokenChallengeOmitsScopeHint(t *testing.T) {
 	if !strings.Contains(authHeader, "resource_metadata=") {
 		t.Fatalf("WWW-Authenticate = %q, want resource metadata URL", authHeader)
 	}
-	if strings.Contains(authHeader, `scope=`) {
-		t.Fatalf("WWW-Authenticate = %q, did not want scope hint on invalid_token challenge", authHeader)
+	if !strings.Contains(authHeader, `scope="mcp.read mcp.write"`) {
+		t.Fatalf("WWW-Authenticate = %q, want the scopes to request", authHeader)
 	}
 	if !strings.Contains(authHeader, `error="invalid_token"`) {
 		t.Fatalf("WWW-Authenticate = %q, want invalid_token error", authHeader)
@@ -268,6 +270,40 @@ func TestBearerRejectsInsufficientScope(t *testing.T) {
 	}
 }
 
+// TestRequireScopeChallengeNamesResourceMetadata covers step-up: a client can
+// only ask for more scope if the challenge says where to ask.
+func TestRequireScopeChallengeNamesResourceMetadata(t *testing.T) {
+	const metadataURL = "https://mcp.example.test/.well-known/oauth-protected-resource"
+	bearer := oauth.Bearer(oauth.BearerConfig{
+		TokenValidator: &mockPATValidator{result: &oauth.PATAuthResult{
+			UserID: "user-1", Scopes: []string{"mcp.read", "mcp.write"}, ScopeType: "project", ScopeTarget: "alpha",
+		}},
+		ResourceMetadataURL: metadataURL,
+	})
+	unreachable := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("handler was called") })
+	tests := map[string]http.Handler{
+		"missing scope": oauth.RequireScope("mcp.admin")(unreachable),
+		"wrong target": oauth.RequireScopeForTarget("mcp.write", func(*http.Request) (oauth.Target, error) {
+			return oauth.Target{ScopeType: "project", Target: "beta"}, nil
+		})(unreachable),
+	}
+	for name, handler := range tests {
+		t.Run(name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+			request.Header.Set("Authorization", "Bearer pat")
+			response := httptest.NewRecorder()
+			bearer(handler).ServeHTTP(response, request)
+
+			if response.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403", response.Code)
+			}
+			if got := response.Header().Get("WWW-Authenticate"); !strings.Contains(got, `resource_metadata="`+metadataURL+`"`) {
+				t.Fatalf("WWW-Authenticate = %q, want resource_metadata", got)
+			}
+		})
+	}
+}
+
 func TestRequireScopeForTargetRejectsPATOutsideBoundary(t *testing.T) {
 	validator := &mockPATValidator{result: &oauth.PATAuthResult{
 		UserID:      "user-456",
@@ -372,25 +408,70 @@ func TestRequireScopeForTargetRejectsResolverError(t *testing.T) {
 	}
 }
 
-func TestBearerAcceptsOAuthWithoutExpectedAudience(t *testing.T) {
-	session := openid.NewDefaultSession()
-	session.Subject = "user-123"
-	session.ExpiresAt = map[oauth2.TokenType]time.Time{oauth2.AccessToken: time.Now().Add(time.Hour)}
-	request := oauth2.NewAccessRequest(session)
-	request.GrantedScope = oauth2.Arguments{"mcp.read"}
-	handler := oauth.Bearer(oauth.BearerConfig{
-		Introspector: &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{"valid-token": request}},
-	})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
+func TestBearerWithoutExpectedAudiencePanics(t *testing.T) {
+	defer func() {
+		if err, _ := recover().(error); !errors.Is(err, oauth.ErrExpectedAudienceRequired) {
+			t.Fatalf("recovered %v, want ErrExpectedAudienceRequired", err)
+		}
+	}()
+	oauth.Bearer(oauth.BearerConfig{Introspector: &mockIntrospector{}})
+}
 
-	req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
-	req.Header.Set("Authorization", "Bearer valid-token")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, req)
+func TestBearerEnforcesRequiredScopes(t *testing.T) {
+	const (
+		resource    = "https://mcp.example.test/mcp"
+		metadataURL = "https://mcp.example.test/.well-known/oauth-protected-resource/mcp"
+	)
+	for _, source := range []string{oauth.AuthSourceOAuth2, oauth.AuthSourcePAT} {
+		for _, tt := range []struct {
+			name    string
+			granted []string
+			want    int
+		}{
+			{name: "all granted", granted: []string{"mcp.read", "mcp.write"}, want: http.StatusNoContent},
+			{name: "one missing", granted: []string{"mcp.read"}, want: http.StatusForbidden},
+			{name: "none granted", want: http.StatusForbidden},
+		} {
+			t.Run(source+"/"+tt.name, func(t *testing.T) {
+				cfg := oauth.BearerConfig{
+					RequiredScopes:      []string{"mcp.read", "mcp.write"},
+					ResourceMetadataURL: metadataURL,
+					ExpectedAudience:    resource,
+				}
+				if source == oauth.AuthSourcePAT {
+					cfg.TokenValidator = &mockPATValidator{result: &oauth.PATAuthResult{UserID: "user", Scopes: tt.granted}}
+				} else {
+					session := openid.NewDefaultSession()
+					session.ExpiresAt = map[oauth2.TokenType]time.Time{oauth2.AccessToken: time.Now().Add(time.Hour)}
+					request := oauth2.NewAccessRequest(session)
+					request.GrantedScope = tt.granted
+					request.GrantedAudience = oauth2.Arguments{resource}
+					cfg.Introspector = &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{"token": request}}
+				}
+				handler := oauth.Bearer(cfg)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusNoContent)
+				}))
+				request := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+				request.Header.Set("Authorization", "Bearer token")
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
 
-	if response.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204", response.Code)
+				if response.Code != tt.want {
+					t.Fatalf("status = %d, want %d", response.Code, tt.want)
+				}
+				if tt.want != http.StatusForbidden {
+					return
+				}
+				challenge := response.Header().Get("WWW-Authenticate")
+				for _, part := range []string{
+					`error="insufficient_scope"`, `scope="mcp.read mcp.write"`, `resource_metadata="` + metadataURL + `"`,
+				} {
+					if !strings.Contains(challenge, part) {
+						t.Errorf("WWW-Authenticate = %q, want %s", challenge, part)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -447,6 +528,7 @@ func TestBearerAllowsWhenAuthDisabledExplicitly(t *testing.T) {
 		t.Fatalf("status = %d, want 204", response.Code)
 	}
 }
+
 // TestBearerChallengeShapePerRejectionReason pins the RFC 6750 challenge each
 // rejection path emits. Clients parse these headers by splitting on commas and
 // unescaping quoted strings, so the shape is part of the contract.
@@ -483,6 +565,7 @@ func TestBearerChallengeShapePerRejectionReason(t *testing.T) {
 			name: "missing token",
 			cfg: oauth.BearerConfig{
 				Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{}},
+				ExpectedAudience:    "https://mcp.example.test/mcp",
 				ResourceMetadataURL: metadataURL,
 			},
 			wantCode:  http.StatusUnauthorized,
@@ -492,6 +575,7 @@ func TestBearerChallengeShapePerRejectionReason(t *testing.T) {
 			name: "invalid token",
 			cfg: oauth.BearerConfig{
 				Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{}},
+				ExpectedAudience:    "https://mcp.example.test/mcp",
 				ResourceMetadataURL: metadataURL,
 			},
 			token:     "not-a-token",
@@ -502,6 +586,7 @@ func TestBearerChallengeShapePerRejectionReason(t *testing.T) {
 			name: "expired token",
 			cfg: oauth.BearerConfig{
 				Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{"expired": expiredRequest}},
+				ExpectedAudience:    "https://mcp.example.test/mcp",
 				ResourceMetadataURL: metadataURL,
 				Now:                 time.Now,
 			},
@@ -527,7 +612,7 @@ func TestBearerChallengeShapePerRejectionReason(t *testing.T) {
 			withScope:     "mcp.write",
 			wantCode:      http.StatusUnauthorized,
 			wantError:     "invalid_token",
-			wantScopeHint: "",
+			wantScopeHint: "mcp.write",
 		},
 		{
 			name:          "insufficient scope",
@@ -574,10 +659,10 @@ func TestBearerChallengeShapePerRejectionReason(t *testing.T) {
 			}
 			hasScopeHint := strings.Contains(challenge, `scope="`)
 			if tt.wantScopeHint == "" && hasScopeHint {
-				t.Fatalf("WWW-Authenticate = %q, want no scope hint on invalid_token", challenge)
+				t.Fatalf("WWW-Authenticate = %q, want no scope hint without required scopes", challenge)
 			}
 			if tt.wantScopeHint != "" && !strings.Contains(challenge, `scope="`+tt.wantScopeHint+`"`) {
-				t.Fatalf("WWW-Authenticate = %q, want scope=%q on insufficient_scope", challenge, tt.wantScopeHint)
+				t.Fatalf("WWW-Authenticate = %q, want scope=%q", challenge, tt.wantScopeHint)
 			}
 		})
 	}
@@ -592,6 +677,7 @@ func TestBearerChallengeEscapesQuotedAuthParams(t *testing.T) {
 
 	middleware := oauth.Bearer(oauth.BearerConfig{
 		Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{}},
+		ExpectedAudience:    "https://mcp.example.test/mcp",
 		ResourceMetadataURL: hostileURL,
 	})
 	handler := middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {

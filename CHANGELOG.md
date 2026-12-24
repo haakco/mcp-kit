@@ -4,9 +4,124 @@ All notable changes to `mcp-kit` are documented here.
 
 The module is pre-1.0. Breaking API changes are allowed between minor versions and must include migration notes.
 
+## v0.8.0 - 2026-12-24
+
+Fixes three OAuth regressions from v0.7.0, closes gaps against MCP 2026-07-28 and updates dependencies. Consumers that
+use the kit's OAuth provider or storage on v0.7.0 should upgrade. Read the migration notes first: vorrent and
+skills refuse their clients until they change one setting each.
+
+### Security
+
+- Reusing a refresh token now revokes every token of that sign-in, on all replicas. It used to be refused, or answered
+  from a cache in one process, while the newer tokens stayed valid. A used token may still be repeated for 30 seconds
+  (`storage.RefreshTokenGracePeriod`), until a token issued for it is used, so parallel refreshes keep a client signed
+  in. RFC 9700 asks for rotation without a grace period for public clients; this window is a deliberate exception.
+- `oauth.Bearer` enforces `RequiredScopes`. It only used them in the challenge text. An OAuth token or PAT without all of
+  them gets `403 insufficient_scope` with the scopes and the metadata URL.
+- `ExpectedAudience` is required with an `Introspector`. Without it, tokens issued for any resource were accepted.
+  `mcpkit.New` returns `oauth.ErrExpectedAudienceRequired`; `oauth.Bearer` panics with it.
+- Confidential clients must use PKCE, as public clients already had to.
+- Consent pages cannot be framed, and `consent.PageData.RedirectHost` tells the user where approval sends them.
+- Client metadata documents are fetched only from public addresses. Shared address space (`100.64.0.0/10`), NAT64,
+  benchmarking and the other special-use ranges were reachable. The address is checked on the socket that connects, so
+  DNS rebinding cannot bypass it. `ClientIDMetadataConfig.AllowLoopback` still opens loopback, and nothing else, for
+  local development.
+- Client metadata fetches no longer follow redirects. An open redirect on a client's host could publish another party's
+  metadata under that client's identity.
+- `cliauth` follows the client rules of MCP 2026-07-28. It refuses metadata that names another issuer or does not
+  advertise PKCE, compares `iss` exactly, requires it when the server advertises it, and does not show an error that
+  came from another issuer.
+
+### Fixed
+
+- Sessions stored before v0.7.0 can be read again. Their ID-token claims hold dates as text, which the new provider
+  could not decode, so existing access tokens got `401` and refreshes and code exchanges got `500`. Expiries are kept,
+  never extended, and malformed dates are still refused.
+- `entschema` accepts every session type that the storage writes. It refused the two types added in v0.7.0
+  (`pkce_challenge_used` and `oidc_nonce_used`), so authorizing with PKCE failed. `storage.SessionTypes()` is now the
+  single list.
+- Clients can send the RFC 8707 `resource` parameter in token requests. After an authorization that granted it, the code
+  exchange and refresh were refused with `invalid_target`. Requested and granted resources are now stored; older rows
+  use their granted audience. A resource that was not granted is still refused. A token requested with only `resource`
+  also carries it as its audience, so `ExpectedAudience` accepts it.
+- Client ID Metadata Documents with extra fields are accepted, such as the one Claude Code publishes. A document without
+  `scope` may request every served scope, not only the defaults. `client_name` is now required, and a document that
+  carries a client secret is refused. Registered and stored clients without a name keep working.
+- A refused legacy `Mcp-Protocol-Version` gets `400` with JSON-RPC `-32022` and the supported versions, not plain text.
+- Errors that `mcpmw.Envelope` rewrites keep status `400`. They were sent with `200`.
+- Discovery works for an issuer with a path, such as `https://auth.example.com/tenant1`. All three well-known forms and
+  the JWKS are served.
+- Metadata advertises `authorization_response_iss_parameter_supported`; the kit already sent `iss`. An issuer
+  configured with a trailing slash is now sent without it, as discovery publishes it.
+- `401` challenges name the `RequiredScopes` in `scope`, and challenges from `RequireScope` and `RequireScopeForTarget`
+  carry `resource_metadata`, so clients know what to request and where.
+- `cliauth` tries every metadata location that MCP lists, registers as a `native` application, and sends the RFC 8707
+  `resource` when `Login.Resource` is set.
+- The kit's examples and `testkit` serve earlier MCP revisions again and stop a tool when the client closes the request.
+
+### Changed
+
+- `authelia.com/provider/oauth2` v0.4.7 → v0.4.8:
+  - `invalid_client` is answered with `400` instead of `401` when the client did not use the `Authorization` header.
+    HTTP Basic failures still get `401` with a challenge, and the JSON error body is unchanged.
+  - The authorization-code redirect no longer carries `scope`. Read the granted scopes from the token response.
+  - A `code_verifier` sent for a code issued without a `code_challenge` returns `invalid_request`, not `invalid_grant`.
+  - A refused `response_mode` returns `invalid_request`; `unsupported_response_mode` and the Go variable
+    `oauth2.ErrUnsupportedResponseMode` are gone.
+- `github.com/modelcontextprotocol/go-sdk` v1.8.0 → v1.9.1:
+  - A server that sets `SupportedProtocolVersions` to only `2026-07-28` now refuses the `initialize` that clients on
+    earlier revisions send first, with `400` and `-32022`. Earlier kit documentation told servers to set it. Remove it.
+  - Handler errors without a code are sent as `-32603` instead of `0`.
+  - `prompts/get` without a required argument returns `-32602` before the prompt handler runs.
+  - SSE responses carry a `:` comment after 30 seconds of silence, so slow tool calls survive idle proxies. Tune or
+    disable it with `mcp.StreamableHTTPOptions.StreamKeepAlive`.
+  - Go clients decode numbers in `CallToolResult.StructuredContent` as `json.Number` instead of `float64`.
+  - `MCPGODEBUG` flags that restore the old behaviour are listed in the SDK's v1.9.0 release notes.
+- `github.com/go-jose/go-jose/v4` v4.1.6 → v4.1.9, which fixes five security advisories, and `golang.org/x/crypto`
+  v0.60.0 → v0.62.0.
+- Go toolchain `go1.27.4` → `go1.27.5`, which clears the standard-library `govulncheck` findings.
+
+### Migration
+
+1. Upgrade `mcp-kit`; Go raises the SDK and OAuth provider versions with it.
+2. Update tests or clients that expect `401` for `invalid_client` without Basic auth, `scope` on the redirect, JSON-RPC
+   error code `0`, or `float64` structured content. Tests that authorize twice need a new PKCE
+   `code_challenge` each time: since v0.7.0 the provider refuses one that the client already used.
+3. Code that uses `authelia.com/provider/oauth2` directly: a custom `Configurator` must implement several new methods,
+   and `OmitRedirectScopeParam` is replaced by `IncludeRedirectScopeParam`. Consumers that pass `*oauth2.Config` need no
+   change. Remove uses of `oauth2.ErrUnsupportedResponseMode`.
+4. Clients saved outside the kit's registration handlers need the MCP resource URL in `storage.Client.Audience`. The
+   provider refuses a `resource` that is not listed there.
+5. Consumers with their own provider or session store must store granted resources themselves, and must grant the
+   resource as the audience if that is what their verifier checks.
+6. Remove `SupportedProtocolVersions: []string{mcpkit.ProtocolVersion}` in the same change as the upgrade. A failing
+   test that sends `initialize` shows that real clients would be refused; do not change the test to expect that.
+7. Add `PropagateRequestCancellation: true` to `mcp.StreamableHTTPOptions`.
+8. Show `PageData.RedirectHost` in your consent renderer.
+9. `RefreshReplayWindow` above 30 seconds no longer has an effect.
+10. Delete expired OAuth session rows on a schedule, because used refresh tokens now stay until they expire. No schema
+    change is needed.
+11. List in `RequiredScopes` only what every request needs, such as `mcp.read`, not every scope the server supports.
+12. `oauth.ClientMetadataPolicy.DefaultScopes` is gone.
+13. Set `cliauth.LoginOptions.Resource`, or `Login.Resource`, to the MCP server URL. Test servers for `cliauth` must
+    publish `issuer` and `code_challenge_methods_supported`.
+14. If a client's metadata document answers with a redirect, use its final URL as the `client_id`.
+
+What each known consumer must change:
+
+| Consumer | Required scopes | Expected audience | PKCE | Cancellation, revisions and consent |
+|---|---|---|---|---|
+| custd | Not used | Not used | Not used | Step 7 on all three servers. The admin `/mcp` refuses earlier revisions on purpose; its refusal is now `400` with `-32022`. Take step 6 there to serve them |
+| vorrent | Not set, no change | **Must set `ExpectedAudience: resource` in `kitMCPHandler`.** It builds the server per request, so it starts without it but answers every MCP request with `500` | Own provider, already required | Steps 6 and 7 |
+| skills | **Must delete `cfg.Bearer.RequiredScopes = challengeScopes(...)` in `ConfigureKitServer`.** It lists every supported scope, so tokens with only `skills.read` would get `403`. Its tools check scopes themselves | Already set | Confidential clients must send PKCE | Steps 6 to 10 and 13. Its replay window of 5 minutes becomes 30 seconds |
+| meridian | Not set, no change | Already set | Confidential clients must send PKCE | Steps 7, 8 and 10 |
+
 ## v0.7.0 - 2026-12-12
 
-Migrated the OAuth 2.1 provider runtime from the stalled `github.com/ory/fosite` (`v0.49.0`) to `authelia.com/provider/oauth2` (`v0.4.7`), eliminating the transitive `github.com/go-jose/go-jose/v3` dependency and clearing all three `go-jose/v3` Dependabot alerts (`GHSA-mgcc-cww5-fp2q`, `GHSA-4w3g-jfj2-cw2q`, `GHSA-vvm8-gf78-28g4`). Existing `ory_at_`/`ory_rt_`/`ory_ac_` HMAC-SHA512/256 tokens remain valid via `NewHMACCoreStrategy(cfg, "ory_%s_")`.
+Migrated the OAuth 2.1 provider runtime from the stalled `github.com/ory/fosite` (`v0.49.0`) to `authelia.com/provider/oauth2` (`v0.4.7`), eliminating the transitive `github.com/go-jose/go-jose/v3` dependency and clearing all three `go-jose/v3` Dependabot alerts (`GHSA-mgcc-cww5-fp2q`, `GHSA-4w3g-jfj2-cw2q`, `GHSA-vvm8-gf78-28g4`). Existing `ory_at_`/`ory_rt_`/`ory_ac_` HMAC-SHA512/256 tokens keep their format via `NewHMACCoreStrategy(cfg, "ory_%s_")`.
+
+> **Correction (v0.8.0):** this entry first said that existing tokens remain valid. They do not on v0.7.0, because it
+> cannot read sessions stored by earlier releases. Upgrade to v0.8.0 instead.
 
 ### Breaking changes
 

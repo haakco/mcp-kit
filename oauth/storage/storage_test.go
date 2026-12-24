@@ -1,8 +1,10 @@
 package storage_test
 
 import (
+	"context"
 	"errors"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
@@ -119,8 +121,13 @@ func TestStorageRefreshTokenRotation(t *testing.T) {
 	if _, err := store.GetAccessTokenSession(t.Context(), "access-old", &oidcsession.DefaultSession{}); !errors.Is(err, oauth2.ErrNotFound) {
 		t.Fatalf("old access token error = %v, want ErrNotFound", err)
 	}
-	if _, err := store.GetRefreshTokenSession(t.Context(), "refresh-old", &oidcsession.DefaultSession{}); !errors.Is(err, oauth2.ErrNotFound) {
-		t.Fatalf("old refresh token error = %v, want ErrNotFound", err)
+	if _, err := store.GetRefreshTokenSession(t.Context(), "refresh-old", &oidcsession.DefaultSession{}); err != nil {
+		t.Fatalf("old refresh token error = %v, want it repeatable in the grace period", err)
+	}
+	later := store.WithClock(func() time.Time { return time.Now().Add(storage.RefreshTokenGracePeriod) })
+	reused, err := later.GetRefreshTokenSession(t.Context(), "refresh-old", &oidcsession.DefaultSession{})
+	if !errors.Is(err, oauth2.ErrInactiveToken) || reused == nil {
+		t.Fatalf("old refresh token = %v, %v after the grace period, want the request and ErrInactiveToken", reused, err)
 	}
 
 	if err := store.CreateRefreshTokenSession(t.Context(), "refresh-new", "", requester); err != nil {
@@ -128,6 +135,45 @@ func TestStorageRefreshTokenRotation(t *testing.T) {
 	}
 	if _, err := store.GetRefreshTokenSession(t.Context(), "refresh-new", &oidcsession.DefaultSession{}); err != nil {
 		t.Fatalf("replacement refresh lookup error = %v", err)
+	}
+}
+
+// insertOnlyStore refuses to save a row twice, as a unique index does. Its first
+// refresh token stays active until both replicas have read it.
+type insertOnlyStore struct {
+	*storage.MemoryStore
+	readers sync.WaitGroup
+}
+
+func (s *insertOnlyStore) SaveSession(ctx context.Context, row storage.Session) error {
+	if _, err := s.GetSession(ctx, row.Type, row.Signature); err == nil {
+		return errors.New("duplicate key")
+	}
+	return s.MemoryStore.SaveSession(ctx, row)
+}
+
+func (s *insertOnlyStore) SetSessionActive(ctx context.Context, sessionType, signature string, active bool) error {
+	s.readers.Done()
+	s.readers.Wait()
+	return s.MemoryStore.SetSessionActive(ctx, sessionType, signature, active)
+}
+
+func TestStorageRotatesOnceForParallelReplicas(t *testing.T) {
+	memory := &insertOnlyStore{MemoryStore: newTestMemoryStore(t)}
+	memory.readers.Add(2)
+	requester := newRequester("refresh-request", "refresh-subject", "openid", "skills.read")
+	if err := storage.New(memory).CreateRefreshTokenSession(t.Context(), "refresh", "access", requester); err != nil {
+		t.Fatalf("CreateRefreshTokenSession() error = %v", err)
+	}
+
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { results <- storage.New(memory).RotateRefreshToken(t.Context(), requester.GetID(), "refresh") }()
+	}
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Errorf("RotateRefreshToken() error = %v, want both to succeed", err)
+		}
 	}
 }
 
@@ -265,7 +311,7 @@ type testClient struct {
 	id string
 }
 
-func (c *testClient) GetID() string                       { return c.id }
+func (c *testClient) GetID() string                        { return c.id }
 func (c *testClient) GetClientSecret() oauth2.ClientSecret { return nil }
 func (c *testClient) GetClientSecretPlainText() ([]byte, bool, error) {
 	return nil, false, nil
@@ -281,3 +327,70 @@ func (c *testClient) GetScopes() oauth2.Arguments {
 func (c *testClient) GetAudience() oauth2.Arguments { return oauth2.Arguments{"skills-api"} }
 func (c *testClient) GetResource() oauth2.Arguments { return oauth2.Arguments{"skills-api"} }
 func (c *testClient) IsPublic() bool                { return true }
+
+func TestStorageReadsLegacyClaimDates(t *testing.T) {
+	const (
+		zero      = "0001-01-01T00:00:00Z"
+		requested = "2026-07-01T10:00:00.5Z"
+	)
+	date := time.Date(2026, 7, 1, 11, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name          string
+		claims        map[string]any
+		wantErr       bool
+		wantExp       time.Time
+		wantRequested time.Time
+	}{
+		{name: "zero dates are unset", claims: map[string]any{"exp": zero, "iat": zero, "auth_time": zero, "rat": zero}},
+		{
+			name:          "dates keep their value",
+			claims:        map[string]any{"exp": "2026-07-01T13:00:00.9+02:00", "rat": requested},
+			wantExp:       date,
+			wantRequested: date.Add(-time.Hour + 500*time.Millisecond),
+		},
+		{name: "current numeric dates are untouched", claims: map[string]any{"exp": date.Unix()}, wantExp: date},
+		{name: "malformed exp", claims: map[string]any{"exp": "tomorrow"}, wantErr: true},
+		{name: "malformed iat", claims: map[string]any{"iat": ""}, wantErr: true},
+		{name: "malformed auth_time", claims: map[string]any{"auth_time": true}, wantErr: true},
+		{name: "malformed rat", claims: map[string]any{"rat": "yesterday"}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			memory := newTestMemoryStore(t)
+			if err := memory.SaveSession(t.Context(), storage.Session{
+				Type:      storage.SessionTypeAccessToken,
+				Signature: "legacy",
+				ClientID:  "client-id",
+				Active:    true,
+				Data:      map[string]any{"session": map[string]any{"id_token_claims": tt.claims}},
+			}); err != nil {
+				t.Fatalf("SaveSession() error = %v", err)
+			}
+
+			var session oidcsession.DefaultSession
+			_, err := storage.New(memory).GetAccessTokenSession(t.Context(), "legacy", &session)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("malformed session was accepted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("GetAccessTokenSession() error = %v", err)
+			}
+			if tt.wantExp.IsZero() != (session.Claims.ExpirationTime == nil) {
+				t.Fatalf("exp = %v, want %v", session.Claims.ExpirationTime, tt.wantExp)
+			}
+			if !tt.wantExp.IsZero() && !session.Claims.GetExpirationTimeSafe().Equal(tt.wantExp) {
+				t.Fatalf("exp = %v, want %v", session.Claims.GetExpirationTimeSafe(), tt.wantExp)
+			}
+			if !session.RequestedAt.Equal(tt.wantRequested) {
+				t.Fatalf("requested_at = %v, want %v", session.RequestedAt, tt.wantRequested)
+			}
+			if _, leaked := session.Claims.Extra["rat"]; leaked {
+				t.Fatal("rat leaked into the extra claims")
+			}
+		})
+	}
+}

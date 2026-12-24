@@ -34,6 +34,9 @@ type Provider struct {
 	replayWindow  time.Duration
 	now           func() time.Time
 	replayCache   *refreshReplayCache
+	// refreshTokenUsable asks shared storage whether a refresh token may still be
+	// presented.
+	refreshTokenUsable func(ctx context.Context, token string) bool
 }
 
 // New constructs an OAuth provider backed by authelia.com/provider/oauth2.
@@ -51,6 +54,7 @@ func New(cfg Config) (*Provider, error) {
 		Issuer:                cfg.Issuer,
 		MinParameterEntropy:   oauth2.MinParameterEntropy,
 		RefreshTokenScopes:    []string{},
+		EnforcePKCE:           true,
 	}
 	jwtStrategy := &jwt.DefaultStrategy{
 		Config: oauthConfig,
@@ -61,9 +65,10 @@ func New(cfg Config) (*Provider, error) {
 		OpenIDConnectTokenStrategy: compose.NewOpenIDConnectStrategy(nil, jwtStrategy, oauthConfig),
 		Strategy:                   jwtStrategy,
 	}
+	oauthStorage := newOAuthStorage(cfg)
 	oauthProvider := compose.Compose(
 		oauthConfig,
-		newOAuthStorage(cfg),
+		oauthStorage,
 		strategy,
 		compose.OAuth2AuthorizeExplicitFactory,
 		compose.OAuth2RefreshTokenGrantFactory,
@@ -86,6 +91,10 @@ func New(cfg Config) (*Provider, error) {
 		replayWindow:  cfg.RefreshReplayWindow,
 		now:           cfg.Now,
 		replayCache:   newRefreshReplayCache(),
+		refreshTokenUsable: func(ctx context.Context, token string) bool {
+			_, err := oauthStorage.GetRefreshTokenSession(ctx, strategy.RefreshTokenSignature(ctx, token), nil)
+			return err == nil
+		},
 	}, nil
 }
 
@@ -135,7 +144,7 @@ func (*keyManagerIssuer) GetIssuerDecryptionAlgValues(context.Context) []string 
 // newOAuthStorage builds the Fosite storage adapter, attaching the Client ID
 // Metadata Document resolver unless the consumer disabled it.
 func newOAuthStorage(cfg Config) *storage.Storage {
-	adapter := storage.New(cfg.Store)
+	adapter := storage.New(cfg.Store).WithClock(cfg.Now)
 	if cfg.ClientIDMetadata.Disabled {
 		return adapter
 	}
@@ -144,7 +153,6 @@ func newOAuthStorage(cfg Config) *storage.Storage {
 		ClientMetadataPolicy{
 			Audience:      cfg.Audience,
 			AllowedScopes: cfg.AllowedScopes,
-			DefaultScopes: cfg.DefaultScopes,
 		},
 		cfg.Now,
 	)

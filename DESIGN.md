@@ -400,20 +400,19 @@ func main() {
     if err != nil { panic(err) }
 
     // Construct the consumer-owned SDK server and wrap its handler with the kit.
-    // The kit is modern-only: one revision, stateless.
     sdkServer := mcp.NewServer(&mcp.Implementation{Name: "my-mcp", Version: "0.1.0"}, &mcp.ServerOptions{
-        Capabilities:              &mcp.ServerCapabilities{},
-        SupportedProtocolVersions: []string{mcpkit.ProtocolVersion},
-        SetCacheable:              mcpkit.PrivateCache(mcpkit.DefaultCacheTTL),
+        Capabilities: &mcp.ServerCapabilities{},
+        SetCacheable: mcpkit.PrivateCache(mcpkit.DefaultCacheTTL),
     })
     sdkHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
         return sdkServer
-    }, &mcp.StreamableHTTPOptions{Stateless: true})
+    }, &mcp.StreamableHTTPOptions{Stateless: true, PropagateRequestCancellation: true})
     mcpServer, err := mcpkit.New(mcpkit.Config{
         Handler: sdkHandler,
         Bearer: mcpkit.BearerConfig{
-            Introspector:    oauthProv.OAuth2Provider(),
-            SessionFactory: oauth.NewEmptySession,
+            Introspector:     oauthProv.OAuth2Provider(),
+            SessionFactory:   oauth.NewEmptySession,
+            ExpectedAudience: "https://my-mcp.example.com/mcp",
         },
         AllowedOrigins: []string{"https://app.example.com"},
         AllowLoopback:  isDev(),
@@ -517,7 +516,7 @@ Net: meridian writes ~600 lines of glue + tool registration, gets the full OAuth
 | **v0.3.0** | skills-mcp migrated. Kit's API survives a real consumer. Cycle methodology + lessons-learned ported into kit docs. | skills-mcp's `verify-mcp-clients` green against kit-backed binary. |
 | **v0.4.0** | vorrent migrated. Kit serves two consumers. Any drift between vorrent's needs and skills-mcp's needs is reconciled. | vorrent cycle 2 (real-client gates against kit binary) green. |
 | **v0.5.x** | Consent helpers, OAuth/PAT scope targeting, refresh-replay correlation, discovery and metadata hardening. | Consumer test suites green. |
-| **v0.6.0** | MCP 2026-07-28 migration: modern-only, stateless Streamable HTTP, private-by-default caching, Client ID Metadata Documents, RFC 9207 `iss`, official conformance gate. Removes `mcpkit.Config.Implementation`/`Instructions`/`ErrNotImplemented`; requires Go 1.27 and SDK v1.8.0. | Kit green (unit, race, lint, vulncheck, conformance); `skills-mcp` proves the candidate commit in its real deployment before the tag. |
+| **v0.6.0** | MCP 2026-07-28 migration: stateless Streamable HTTP, private-by-default caching, Client ID Metadata Documents, RFC 9207 `iss`, official conformance gate. Removes `mcpkit.Config.Implementation`/`Instructions`/`ErrNotImplemented`; requires Go 1.27 and SDK v1.8.0. | Kit green (unit, race, lint, vulncheck, conformance); `skills-mcp` proves the candidate commit in its real deployment before the tag. |
 | **v1.0.0** | Stable API. Deferred until the consumers have operated on the 2026-07-28 wire and Meridian has an owner and a checkout. | All consumers' test suites green; SemVer commitment from this point. |
 
 Pre-1.0 releases are **breaking-change permitted between minor versions** but every break is documented in CHANGELOG with migration notes.

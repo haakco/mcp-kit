@@ -1,0 +1,344 @@
+[
+  {
+    "Type": "authorization_code",
+    "ClientID": "pkce-client",
+    "RequestID": "a084e0aa-3b8c-41f1-8527-67304fc76e5b",
+    "Scopes": [
+      "openid",
+      "mcp.read"
+    ],
+    "Data": {
+      "form": {
+        "client_id": [
+          "pkce-client"
+        ],
+        "redirect_uri": [
+          "http://127.0.0.1/callback"
+        ],
+        "response_type": [
+          "code"
+        ],
+        "scope": [
+          "openid mcp.read"
+        ]
+      },
+      "grantedAudience": [
+        "https://mcp.example.test/mcp"
+      ],
+      "grantedScopes": [
+        "openid",
+        "mcp.read"
+      ],
+      "requestedAt": "2026-12-23T23:23:41.31058Z",
+      "requestedAudience": [
+        "https://mcp.example.test/mcp"
+      ],
+      "requestedScopes": [
+        "openid",
+        "mcp.read"
+      ],
+      "session": {
+        "expires_at": {
+          "authorize_code": "2026-12-23T23:33:41.310604Z"
+        },
+        "headers": {
+          "extra": null
+        },
+        "id_token_claims": {
+          "acr": "",
+          "amr": null,
+          "at_hash": "",
+          "aud": null,
+          "auth_time": "0001-01-01T00:00:00Z",
+          "c_hash": "",
+          "exp": "0001-01-01T00:00:00Z",
+          "ext": {
+            "email": "user@example.test"
+          },
+          "iat": "0001-01-01T00:00:00Z",
+          "iss": "",
+          "jti": "",
+          "nonce": "",
+          "rat": "2026-12-23T23:23:41.310592Z",
+          "sub": "user-123"
+        },
+        "subject": "user-123",
+        "username": "user@example.test"
+      }
+    },
+    "Active": true,
+    "ExpiresAt": "2026-12-23T23:33:41.310604Z"
+  },
+  {
+    "Type": "pkce",
+    "ClientID": "pkce-client",
+    "RequestID": "a084e0aa-3b8c-41f1-8527-67304fc76e5b",
+    "Scopes": [
+      "openid",
+      "mcp.read"
+    ],
+    "Data": {
+      "form": {
+        "client_id": [
+          "pkce-client"
+        ],
+        "code_challenge": [
+          "C1O85f0K-P1ktdZAPV6ZQBJgV2pewosy-I9ztspTK78"
+        ],
+        "code_challenge_method": [
+          "S256"
+        ],
+        "response_type": [
+          "code"
+        ],
+        "scope": [
+          "openid mcp.read"
+        ]
+      },
+      "grantedAudience": [
+        "https://mcp.example.test/mcp"
+      ],
+      "grantedScopes": [
+        "openid",
+        "mcp.read"
+      ],
+      "requestedAt": "2026-12-23T23:23:41.31058Z",
+      "requestedAudience": [
+        "https://mcp.example.test/mcp"
+      ],
+      "requestedScopes": [
+        "openid",
+        "mcp.read"
+      ],
+      "session": {
+        "expires_at": {
+          "authorize_code": "2026-12-23T23:33:41.310604Z"
+        },
+        "headers": {
+          "extra": null
+        },
+        "id_token_claims": {
+          "acr": "",
+          "amr": null,
+          "at_hash": "",
+          "aud": null,
+          "auth_time": "0001-01-01T00:00:00Z",
+          "c_hash": "",
+          "exp": "0001-01-01T00:00:00Z",
+          "ext": {
+            "email": "user@example.test"
+          },
+          "iat": "0001-01-01T00:00:00Z",
+          "iss": "",
+          "jti": "",
+          "nonce": "",
+          "rat": "2026-12-23T23:23:41.310592Z",
+          "sub": "user-123"
+        },
+        "subject": "user-123",
+        "username": "user@example.test"
+      }
+    },
+    "Active": true,
+    "ExpiresAt": "2026-12-23T23:33:41.310604Z"
+  },
+  {
+    "Type": "oidc",
+    "ClientID": "pkce-client",
+    "RequestID": "a084e0aa-3b8c-41f1-8527-67304fc76e5b",
+    "Scopes": [
+      "openid",
+      "mcp.read"
+    ],
+    "Data": {
+      "form": {
+        "client_id": [
+          "pkce-client"
+        ],
+        "response_type": [
+          "code"
+        ],
+        "scope": [
+          "openid mcp.read"
+        ]
+      },
+      "grantedAudience": [
+        "https://mcp.example.test/mcp"
+      ],
+      "grantedScopes": [
+        "openid",
+        "mcp.read"
+      ],
+      "requestedAt": "2026-12-23T23:23:41.31058Z",
+      "requestedAudience": [
+        "https://mcp.example.test/mcp"
+      ],
+      "requestedScopes": [
+        "openid",
+        "mcp.read"
+      ],
+      "session": {
+        "expires_at": {
+          "authorize_code": "2026-12-23T23:33:41.310604Z"
+        },
+        "headers": {
+          "extra": null
+        },
+        "id_token_claims": {
+          "acr": "",
+          "amr": null,
+          "at_hash": "",
+          "aud": null,
+          "auth_time": "0001-01-01T00:00:00Z",
+          "c_hash": "",
+          "exp": "0001-01-01T00:00:00Z",
+          "ext": {
+            "email": "user@example.test"
+          },
+          "iat": "0001-01-01T00:00:00Z",
+          "iss": "",
+          "jti": "",
+          "nonce": "",
+          "rat": "2026-12-23T23:23:41.310592Z",
+          "sub": "user-123"
+        },
+        "subject": "user-123",
+        "username": "user@example.test"
+      }
+    },
+    "Active": true,
+    "ExpiresAt": "2026-12-23T23:33:41.310604Z"
+  },
+  {
+    "Type": "access_token",
+    "ClientID": "pkce-client",
+    "RequestID": "2859e0e0-20a0-4b54-bd27-74fca40ec26b",
+    "Scopes": [
+      "openid",
+      "mcp.read"
+    ],
+    "Data": {
+      "form": {
+        "client_id": [
+          "pkce-client"
+        ],
+        "grant_type": [
+          "authorization_code"
+        ]
+      },
+      "grantedAudience": [
+        "https://mcp.example.test/mcp"
+      ],
+      "grantedScopes": [
+        "openid",
+        "mcp.read"
+      ],
+      "requestedAt": "2026-12-23T23:23:41.30818Z",
+      "requestedAudience": [
+        "https://mcp.example.test/mcp"
+      ],
+      "requestedScopes": [
+        "openid",
+        "mcp.read"
+      ],
+      "session": {
+        "expires_at": {
+          "access_token": "2026-12-24T00:23:41Z",
+          "authorize_code": "2026-12-23T23:33:41.306081Z",
+          "refresh_token": "2027-01-22T23:23:41Z"
+        },
+        "headers": {
+          "extra": null
+        },
+        "id_token_claims": {
+          "acr": "",
+          "amr": null,
+          "at_hash": "",
+          "aud": null,
+          "auth_time": "0001-01-01T00:00:00Z",
+          "c_hash": "",
+          "exp": "0001-01-01T00:00:00Z",
+          "ext": {
+            "email": "user@example.test"
+          },
+          "iat": "0001-01-01T00:00:00Z",
+          "iss": "",
+          "jti": "",
+          "nonce": "",
+          "rat": "2026-12-23T23:23:41.306018Z",
+          "sub": "user-123"
+        },
+        "subject": "user-123",
+        "username": "user@example.test"
+      }
+    },
+    "Active": true,
+    "ExpiresAt": "2026-12-24T00:23:41Z"
+  },
+  {
+    "Type": "refresh_token",
+    "ClientID": "pkce-client",
+    "RequestID": "2859e0e0-20a0-4b54-bd27-74fca40ec26b",
+    "Scopes": [
+      "openid",
+      "mcp.read"
+    ],
+    "Data": {
+      "form": {
+        "client_id": [
+          "pkce-client"
+        ],
+        "grant_type": [
+          "authorization_code"
+        ]
+      },
+      "grantedAudience": [
+        "https://mcp.example.test/mcp"
+      ],
+      "grantedScopes": [
+        "openid",
+        "mcp.read"
+      ],
+      "requestedAt": "2026-12-23T23:23:41.30818Z",
+      "requestedAudience": [
+        "https://mcp.example.test/mcp"
+      ],
+      "requestedScopes": [
+        "openid",
+        "mcp.read"
+      ],
+      "session": {
+        "expires_at": {
+          "access_token": "2026-12-24T00:23:41Z",
+          "authorize_code": "2026-12-23T23:33:41.306081Z",
+          "refresh_token": "2027-01-22T23:23:41Z"
+        },
+        "headers": {
+          "extra": null
+        },
+        "id_token_claims": {
+          "acr": "",
+          "amr": null,
+          "at_hash": "",
+          "aud": null,
+          "auth_time": "0001-01-01T00:00:00Z",
+          "c_hash": "",
+          "exp": "0001-01-01T00:00:00Z",
+          "ext": {
+            "email": "user@example.test"
+          },
+          "iat": "0001-01-01T00:00:00Z",
+          "iss": "",
+          "jti": "",
+          "nonce": "",
+          "rat": "2026-12-23T23:23:41.306018Z",
+          "sub": "user-123"
+        },
+        "subject": "user-123",
+        "username": "user@example.test"
+      }
+    },
+    "Active": true,
+    "ExpiresAt": "2027-01-22T23:23:41Z"
+  }
+]

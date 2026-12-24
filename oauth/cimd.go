@@ -30,8 +30,9 @@ type ClientIDMetadataConfig struct {
 	// SSRF protection, timeouts, and redirect policy.
 	HTTPClient *http.Client
 
-	// AllowLoopback permits plain-HTTP loopback client IDs for local
-	// development. Never enable it in production.
+	// AllowLoopback permits plain-HTTP client IDs on loopback for local
+	// development. Other special-use addresses stay blocked. Never enable it in
+	// production.
 	AllowLoopback bool
 
 	// CacheTTL bounds how long a document is reused. Defaults to
@@ -58,7 +59,8 @@ var supportedMetadataApplicationTypes = map[string]struct{}{
 }
 
 // clientMetadataDocument is the subset of RFC 7591 client metadata a Client ID
-// Metadata Document may carry that affects authorization.
+// Metadata Document may carry that affects authorization. Other fields are
+// ignored, as RFC 7591 requires.
 type clientMetadataDocument struct {
 	ClientID                string   `json:"client_id"`
 	ClientName              string   `json:"client_name"`
@@ -69,6 +71,10 @@ type clientMetadataDocument struct {
 	Scope                   string   `json:"scope"`
 	ApplicationType         string   `json:"application_type"`
 	LogoURI                 string   `json:"logo_uri"`
+
+	// A public document cannot hold a secret, so either field refuses it.
+	ClientSecret          json.RawMessage `json:"client_secret"`
+	ClientSecretExpiresAt json.RawMessage `json:"client_secret_expires_at"`
 }
 
 // ClientMetadataPolicy bounds what a fetched Client ID Metadata Document may
@@ -78,10 +84,9 @@ type ClientMetadataPolicy struct {
 	// Audience is the resource the authorization server serves. Every resolved
 	// client is whitelisted for it, matching registered clients.
 	Audience string
-	// AllowedScopes is the set of scopes the server serves.
+	// AllowedScopes is the set of scopes the server serves. A document that
+	// declares no scope may request all of them.
 	AllowedScopes []string
-	// DefaultScopes is used when a document declares no scope.
-	DefaultScopes []string
 }
 
 // ClientIDMetadataFetcher resolves clients whose client_id is an HTTPS URL by
@@ -93,7 +98,6 @@ type ClientIDMetadataFetcher struct {
 	allowLoopback bool
 	cacheTTL      time.Duration
 	audience      string
-	defaultScopes []string
 	allowedScopes []string
 	allowed       map[string]struct{}
 	now           func() time.Time
@@ -124,7 +128,6 @@ func NewClientIDMetadataFetcher(cfg ClientIDMetadataConfig, policy ClientMetadat
 		cacheTTL:      cfg.CacheTTL,
 		audience:      policy.Audience,
 		allowedScopes: append([]string{}, policy.AllowedScopes...),
-		defaultScopes: append([]string{}, policy.DefaultScopes...),
 		allowed:       scopeSet(policy.AllowedScopes),
 		now:           now,
 		cache:         map[string]cachedMetadataDocument{},
@@ -216,9 +219,7 @@ func (f *ClientIDMetadataFetcher) fetch(ctx context.Context, clientID string) (c
 
 	limited := http.MaxBytesReader(nil, response.Body, clientMetadataMaxBytes)
 	var document clientMetadataDocument
-	decoder := json.NewDecoder(limited)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&document); err != nil {
+	if err := json.NewDecoder(limited).Decode(&document); err != nil {
 		return clientMetadataDocument{}, 0, fmt.Errorf("client metadata: decode %s: %w", clientID, err)
 	}
 
@@ -230,6 +231,16 @@ func (f *ClientIDMetadataFetcher) clientFromDocument(clientID string, document c
 	// check one host could serve metadata for another's client_id.
 	if document.ClientID != clientID {
 		return storage.Client{}, fmt.Errorf("client metadata: document client_id %q does not match %q", document.ClientID, clientID)
+	}
+	name := strings.TrimSpace(document.ClientName)
+	if name == "" {
+		return storage.Client{}, errors.New("client metadata: client_name is required")
+	}
+	if len(name) > maxClientNameLen {
+		name = name[:maxClientNameLen]
+	}
+	if document.ClientSecret != nil || document.ClientSecretExpiresAt != nil {
+		return storage.Client{}, errors.New("client metadata: client_secret and client_secret_expires_at are not allowed in a public document")
 	}
 	if len(document.RedirectURIs) == 0 {
 		return storage.Client{}, errors.New("client metadata: redirect_uris is required")
@@ -256,18 +267,11 @@ func (f *ClientIDMetadataFetcher) clientFromDocument(clientID string, document c
 	}
 
 	// Scope claims are intersected with what the server serves, so a document
-	// cannot widen its own access.
-	scopes, _, err := normalizeScopesWithDefault(document.Scope, f.defaultScopes, f.allowedScopes, f.allowed)
+	// cannot widen its own access. A document without a scope claim may request any
+	// served scope, and the user still approves what is granted.
+	scopes, _, err := normalizeScopesWithDefault(document.Scope, f.allowedScopes, f.allowedScopes, f.allowed)
 	if err != nil {
 		return storage.Client{}, fmt.Errorf("client metadata: %w", err)
-	}
-
-	name := strings.TrimSpace(document.ClientName)
-	if len(name) > maxClientNameLen {
-		name = name[:maxClientNameLen]
-	}
-	if name == "" {
-		name = defaultClientName
 	}
 
 	grantTypes := document.GrantTypes

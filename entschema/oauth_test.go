@@ -9,6 +9,7 @@ import (
 	_ "entgo.io/ent/dialect/sql/schema"
 
 	"github.com/haakco/mcp-kit/entschema"
+	"github.com/haakco/mcp-kit/oauth/storage"
 )
 
 func TestOAuthClientMixinFieldsAndIndexes(t *testing.T) {
@@ -118,6 +119,37 @@ func TestOAuthSessionFieldDescriptors(t *testing.T) {
 	if fields["session_data"].Default == nil {
 		t.Fatal("session_data Default is nil, want empty JSON default")
 	}
+}
+
+func TestOAuthSessionTypeAcceptsEveryStoredType(t *testing.T) {
+	validate := sessionTypeValidator(t)
+	for _, sessionType := range storage.SessionTypes() {
+		if err := validate(sessionType); err != nil {
+			t.Errorf("session type written by the kit is refused: %v", err)
+		}
+	}
+	if err := validate("unknown"); err == nil {
+		t.Error("unknown session type was accepted")
+	}
+}
+
+func sessionTypeValidator(t *testing.T) func(string) error {
+	t.Helper()
+
+	for _, field := range (entschema.OAuthAuthorizationCode{}).Fields() {
+		descriptor := field.Descriptor()
+		if descriptor.Name != "session_type" {
+			continue
+		}
+		for _, validator := range descriptor.Validators {
+			// MaxLen registers a validator too; only the type set refuses this value.
+			if validate, ok := validator.(func(string) error); ok && validate("unknown") != nil {
+				return validate
+			}
+		}
+	}
+	t.Fatal("session_type has no type validator")
+	return nil
 }
 
 func TestPersonalAccessTokenFieldDescriptors(t *testing.T) {

@@ -3,45 +3,105 @@ package cliauth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 )
 
-type metadataResponse struct {
-	AuthorizationEndpoint string `json:"authorization_endpoint"`
-	TokenEndpoint         string `json:"token_endpoint"`
-	RevocationEndpoint    string `json:"revocation_endpoint"`
-	RegistrationEndpoint  string `json:"registration_endpoint"`
+type serverMetadata struct {
+	Issuer                        string   `json:"issuer"`
+	AuthorizationEndpoint         string   `json:"authorization_endpoint"`
+	TokenEndpoint                 string   `json:"token_endpoint"`
+	RevocationEndpoint            string   `json:"revocation_endpoint"`
+	RegistrationEndpoint          string   `json:"registration_endpoint"`
+	CodeChallengeMethodsSupported []string `json:"code_challenge_methods_supported"`
+	IssuerParameterSupported      bool     `json:"authorization_response_iss_parameter_supported"`
 }
 
-func discoverEndpoints(ctx context.Context, httpClient *http.Client, issuer string) (Endpoints, error) {
-	endpoint := strings.TrimRight(issuer, "/") + "/.well-known/oauth-authorization-server"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+func (m serverMetadata) endpoints() Endpoints {
+	return Endpoints{
+		Authorization: m.AuthorizationEndpoint,
+		Token:         m.TokenEndpoint,
+		Revocation:    m.RevocationEndpoint,
+		Registration:  m.RegistrationEndpoint,
+	}
+}
+
+// validate refuses metadata that names another issuer or does not advertise
+// PKCE, as MCP requires. The configured issuer has no trailing slash, so the
+// document may add one.
+func (m serverMetadata) validate(issuer string) error {
+	if m.Issuer != issuer && m.Issuer != issuer+"/" {
+		return fmt.Errorf("issuer metadata names issuer %q, want %q", m.Issuer, issuer)
+	}
+	if !slices.Contains(m.CodeChallengeMethodsSupported, "S256") {
+		return errors.New("issuer metadata does not advertise PKCE with S256")
+	}
+	return nil
+}
+
+// discoverMetadata returns the first usable metadata document, in the order MCP
+// sets for authorization server discovery.
+func discoverMetadata(ctx context.Context, httpClient *http.Client, issuer string) (serverMetadata, error) {
+	issuer = strings.TrimRight(issuer, "/")
+	urls, err := metadataURLs(issuer)
 	if err != nil {
-		return Endpoints{}, fmt.Errorf("build issuer metadata request: %w", err)
+		return serverMetadata{}, err
+	}
+	var failures []error
+	for _, metadataURL := range urls {
+		metadata, err := fetchMetadata(ctx, httpClient, metadataURL)
+		if err == nil {
+			err = metadata.validate(issuer)
+		}
+		if err == nil {
+			return metadata, nil
+		}
+		failures = append(failures, fmt.Errorf("%s: %w", metadataURL, err))
+	}
+	return serverMetadata{}, errors.Join(failures...)
+}
+
+func metadataURLs(issuer string) ([]string, error) {
+	const (
+		oauthServer = "/.well-known/oauth-authorization-server"
+		openID      = "/.well-known/openid-configuration"
+	)
+	parsed, err := url.Parse(issuer)
+	if err != nil {
+		return nil, fmt.Errorf("parse issuer: %w", err)
+	}
+	path := parsed.EscapedPath()
+	origin := parsed.Scheme + "://" + parsed.Host
+	urls := []string{origin + oauthServer + path, origin + openID + path}
+	if path != "" {
+		urls = append(urls, issuer+openID)
+	}
+	return urls, nil
+}
+
+func fetchMetadata(ctx context.Context, httpClient *http.Client, metadataURL string) (serverMetadata, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metadataURL, nil)
+	if err != nil {
+		return serverMetadata{}, fmt.Errorf("build issuer metadata request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return Endpoints{}, fmt.Errorf("issuer metadata request: %w", err)
+		return serverMetadata{}, fmt.Errorf("issuer metadata request: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 {
-		return Endpoints{}, fmt.Errorf("issuer metadata failed: %s", resp.Status)
+		return serverMetadata{}, fmt.Errorf("issuer metadata failed: %s", resp.Status)
 	}
-
-	var metadata metadataResponse
+	var metadata serverMetadata
 	if err := json.NewDecoder(resp.Body).Decode(&metadata); err != nil {
-		return Endpoints{}, fmt.Errorf("decode issuer metadata: %w", err)
+		return serverMetadata{}, fmt.Errorf("decode issuer metadata: %w", err)
 	}
-	return Endpoints{
-		Authorization: metadata.AuthorizationEndpoint,
-		Token:         metadata.TokenEndpoint,
-		Revocation:    metadata.RevocationEndpoint,
-		Registration:  metadata.RegistrationEndpoint,
-	}, nil
+	return metadata, nil
 }
 
 func (e Endpoints) complete() bool {

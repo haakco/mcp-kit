@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"strings"
 	"time"
@@ -28,6 +29,31 @@ const (
 	SessionTypePKCEChallengeUsed = "pkce_challenge_used"
 	SessionTypeOIDCNonceUsed     = "oidc_nonce_used"
 )
+
+// RefreshTokenGracePeriod is how long a used refresh token may be repeated, so
+// that parallel refreshes on different replicas do not sign a client out. It
+// ends early once a token issued for it is itself used. Any later repeat is
+// treated as theft and revokes every token of the sign-in.
+const RefreshTokenGracePeriod = 30 * time.Second
+
+// rotatedPrefix marks the refresh_token row that holds the end of a used
+// token's grace period in ExpiresAt. The colon keeps it apart from real token
+// signatures, which are base64url.
+const rotatedPrefix = "rotated:"
+
+// SessionTypes returns every Session.Type the kit stores. A consumer's Store
+// must accept all of them.
+func SessionTypes() []string {
+	return []string{
+		SessionTypeAuthorizationCode,
+		SessionTypeAccessToken,
+		SessionTypeRefreshToken,
+		SessionTypePKCE,
+		SessionTypeOIDC,
+		SessionTypePKCEChallengeUsed,
+		SessionTypeOIDCNonceUsed,
+	}
+}
 
 var (
 	_ oauth2.Storage                     = (*Storage)(nil)
@@ -56,12 +82,15 @@ type ClientMetadataResolver interface {
 
 // Client is the persisted OAuth client shape required by Fosite.
 type Client struct {
-	ID               string
-	Name             string
-	RedirectURIs     []string
-	GrantTypes       []string
-	ResponseTypes    []string
-	Scopes           []string
+	ID            string
+	Name          string
+	RedirectURIs  []string
+	GrantTypes    []string
+	ResponseTypes []string
+	Scopes        []string
+	// Audience lists the resource URLs the client may request, as `audience` or
+	// as RFC 8707 `resource`. A client with none is refused with invalid_target
+	// when it names a resource.
 	Audience         []string
 	IsPublic         bool
 	ClientSecretHash string
@@ -105,11 +134,12 @@ type TransactionalStore interface {
 type Storage struct {
 	store                  Store
 	clientMetadataResolver ClientMetadataResolver
+	now                    func() time.Time
 }
 
 // New creates a Fosite storage adapter.
 func New(store Store) *Storage {
-	return &Storage{store: store}
+	return &Storage{store: store, now: time.Now}
 }
 
 // WithClientMetadataResolver returns a copy of Storage that resolves clients
@@ -119,6 +149,14 @@ func New(store Store) *Storage {
 func (s *Storage) WithClientMetadataResolver(resolver ClientMetadataResolver) *Storage {
 	cloned := *s
 	cloned.clientMetadataResolver = resolver
+	return &cloned
+}
+
+// WithClock returns a copy of Storage that measures the refresh-token grace
+// period with now.
+func (s *Storage) WithClock(now func() time.Time) *Storage {
+	cloned := *s
+	cloned.now = now
 	return &cloned
 }
 
@@ -177,8 +215,13 @@ func (*Storage) DeleteClient(context.Context, string) error {
 	return oauth2.ErrNotFound
 }
 
-// BeginTX starts a transaction when the underlying store supports it.
+type rotatedTokenKey struct{}
+
+// BeginTX starts a transaction when the underlying store supports it. The
+// context also carries the refresh token rotated in this flow, so the token
+// issued next can record which one it replaces.
 func (s *Storage) BeginTX(ctx context.Context) (context.Context, error) {
+	ctx = context.WithValue(ctx, rotatedTokenKey{}, new(string))
 	if txStore, ok := s.store.(TransactionalStore); ok {
 		return txStore.BeginTX(ctx)
 	}
@@ -228,10 +271,19 @@ func (s *Storage) DeleteAccessTokenSession(ctx context.Context, signature string
 	return s.deleteSession(ctx, SessionTypeAccessToken, signature)
 }
 
-func (s *Storage) CreateRefreshTokenSession(ctx context.Context, signature string, _ string, request oauth2.Requester) error {
-	return s.createSession(ctx, SessionTypeRefreshToken, signature, request)
+// CreateRefreshTokenSession stores a refresh token together with the access
+// token issued beside it and the refresh token it replaces.
+func (s *Storage) CreateRefreshTokenSession(ctx context.Context, signature string, accessSignature string, request oauth2.Requester) error {
+	link := refreshTokenLink{AccessSignature: accessSignature}
+	if rotated, ok := ctx.Value(rotatedTokenKey{}).(*string); ok {
+		link.RotatedFrom = *rotated
+	}
+	return s.createLinkedSession(ctx, SessionTypeRefreshToken, signature, request, link)
 }
 
+// GetRefreshTokenSession returns oauth2.ErrInactiveToken with the request for a
+// used refresh token that may no longer be repeated. The provider then revokes
+// every token of the sign-in.
 func (s *Storage) GetRefreshTokenSession(ctx context.Context, signature string, session oauth2.Session) (oauth2.Requester, error) {
 	return s.getSession(ctx, SessionTypeRefreshToken, signature, session)
 }
@@ -241,36 +293,101 @@ func (s *Storage) DeleteRefreshTokenSession(ctx context.Context, signature strin
 }
 
 func (s *Storage) UpdateRefreshTokenSession(ctx context.Context, signature string, request oauth2.Requester) error {
-	if _, err := s.store.GetSession(ctx, SessionTypeRefreshToken, signature); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return oauth2.ErrNotFound
-		}
-		return fmt.Errorf("query refresh token for update: %w", err)
+	row, err := s.refreshTokenRow(ctx, signature)
+	if err != nil {
+		return err
 	}
-	return s.createSession(ctx, SessionTypeRefreshToken, signature, request)
+	stored, err := unmarshalStoredRequestData(row.Data)
+	if err != nil {
+		return err
+	}
+	return s.createLinkedSession(ctx, SessionTypeRefreshToken, signature, request, stored.refreshTokenLink)
 }
 
-// RotateRefreshToken invalidates prior access and refresh tokens for requestID.
+// RotateRefreshToken marks a refresh token as used and deletes the access token
+// issued beside it. The used row stays, so a later repeat is recognised by every
+// replica. A repeat within the grace period succeeds and does not extend it.
 func (s *Storage) RotateRefreshToken(ctx context.Context, requestID string, signature string) error {
-	if signature != "" {
-		row, err := s.store.GetSession(ctx, SessionTypeRefreshToken, signature)
-		if err != nil {
-			if errors.Is(err, ErrNotFound) {
-				return oauth2.ErrNotFound
-			}
-			return fmt.Errorf("rotate: query refresh token: %w", err)
-		}
-		if !row.Active {
-			return oauth2.ErrInactiveToken
-		}
+	row, err := s.refreshTokenRow(ctx, signature)
+	if err != nil {
+		return err
 	}
-	if err := s.store.DeleteSessionsByRequestID(ctx, SessionTypeAccessToken, requestID); err != nil {
-		return fmt.Errorf("rotate: delete access tokens: %w", err)
+	if row.Active {
+		if err := s.useRefreshToken(ctx, requestID, row); err != nil {
+			return err
+		}
+	} else if repeatable, err := s.refreshTokenRepeatable(ctx, signature); err != nil {
+		return err
+	} else if !repeatable {
+		return oauth2.ErrInactiveToken
 	}
-	if err := s.store.DeleteSessionsByRequestID(ctx, SessionTypeRefreshToken, requestID); err != nil {
-		return fmt.Errorf("rotate: delete refresh tokens: %w", err)
+	if rotated, ok := ctx.Value(rotatedTokenKey{}).(*string); ok {
+		*rotated = signature
 	}
 	return nil
+}
+
+func (s *Storage) useRefreshToken(ctx context.Context, requestID string, row Session) error {
+	stored, err := unmarshalStoredRequestData(row.Data)
+	if err != nil {
+		return err
+	}
+
+	// The grace period is recorded before the token is marked used, so a parallel
+	// refresh never sees a used token without one.
+	grace := row
+	grace.Signature = rotatedPrefix + row.Signature
+	graceEnds := s.now().UTC().Add(RefreshTokenGracePeriod)
+	grace.ExpiresAt = &graceEnds
+	if err := s.store.SaveSession(ctx, grace); err != nil {
+		// A parallel refresh may have recorded it first.
+		if repeatable, lookupErr := s.refreshTokenRepeatable(ctx, row.Signature); lookupErr != nil || !repeatable {
+			return fmt.Errorf("rotate: record grace period: %w", err)
+		}
+	}
+	if err := s.store.SetSessionActive(ctx, SessionTypeRefreshToken, row.Signature, false); err != nil {
+		return fmt.Errorf("rotate: mark refresh token used: %w", err)
+	}
+	if stored.RotatedFrom != "" {
+		if err := s.deleteSession(ctx, SessionTypeRefreshToken, rotatedPrefix+stored.RotatedFrom); err != nil {
+			return fmt.Errorf("rotate: end previous grace period: %w", err)
+		}
+	}
+
+	// Rows written before v0.8.0 do not name their access token.
+	if stored.AccessSignature == "" {
+		err = s.store.DeleteSessionsByRequestID(ctx, SessionTypeAccessToken, requestID)
+	} else {
+		err = s.deleteSession(ctx, SessionTypeAccessToken, stored.AccessSignature)
+	}
+	if err != nil {
+		return fmt.Errorf("rotate: delete access tokens: %w", err)
+	}
+	return nil
+}
+
+func (s *Storage) refreshTokenRow(ctx context.Context, signature string) (Session, error) {
+	row, err := s.store.GetSession(ctx, SessionTypeRefreshToken, signature)
+	if errors.Is(err, ErrNotFound) {
+		return Session{}, oauth2.ErrNotFound
+	}
+	if err != nil {
+		return Session{}, fmt.Errorf("query refresh token: %w", err)
+	}
+	return row, nil
+}
+
+// refreshTokenRepeatable reports whether a used refresh token is still in its
+// grace period.
+func (s *Storage) refreshTokenRepeatable(ctx context.Context, signature string) (bool, error) {
+	grace, err := s.store.GetSession(ctx, SessionTypeRefreshToken, rotatedPrefix+signature)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("query refresh token grace period: %w", err)
+	}
+	return grace.ExpiresAt != nil && s.now().Before(*grace.ExpiresAt), nil
 }
 
 func (s *Storage) RevokeAccessToken(ctx context.Context, requestID string) error {
@@ -350,7 +467,13 @@ func (s *Storage) markOneTimeValueUsed(
 }
 
 func (s *Storage) createSession(ctx context.Context, sessionType string, signature string, requester oauth2.Requester) error {
-	data, err := marshalRequestData(requester)
+	return s.createLinkedSession(ctx, sessionType, signature, requester, refreshTokenLink{})
+}
+
+func (s *Storage) createLinkedSession(
+	ctx context.Context, sessionType string, signature string, requester oauth2.Requester, link refreshTokenLink,
+) error {
+	data, err := marshalRequestData(requester, link)
 	if err != nil {
 		return fmt.Errorf("marshal session: %w", err)
 	}
@@ -407,10 +530,21 @@ func (s *Storage) getSession(ctx context.Context, sessionType string, signature 
 	}
 
 	if !row.Active {
-		if sessionType == SessionTypeAuthorizationCode {
+		switch sessionType {
+		case SessionTypeAuthorizationCode:
 			return requester, oauth2.ErrInvalidatedAuthorizeCode
+		case SessionTypeRefreshToken:
+			repeatable, err := s.refreshTokenRepeatable(ctx, signature)
+			if err != nil {
+				return nil, err
+			}
+			if !repeatable {
+				return requester, oauth2.ErrInactiveToken
+			}
+			return requester, nil
+		default:
+			return nil, oauth2.ErrNotFound
 		}
-		return nil, oauth2.ErrNotFound
 	}
 	return requester, nil
 }
@@ -428,7 +562,7 @@ func (s *Storage) rowToRequester(ctx context.Context, row Session, session oauth
 		return nil, err
 	}
 	if session != nil && stored.Session != nil {
-		data, err := json.Marshal(stored.Session)
+		data, err := json.Marshal(upgradeLegacySession(stored.Session))
 		if err != nil {
 			return nil, fmt.Errorf("re-marshal session data: %w", err)
 		}
@@ -451,6 +585,12 @@ func (s *Storage) rowToRequester(ctx context.Context, row Session, session oauth
 		requestedScopes = append(oauth2.Arguments{}, stored.RequestedScopes...)
 	}
 
+	// Rows written before v0.8.0 recorded the resource only as the audience.
+	grantedResource := stored.GrantedResource
+	if len(grantedResource) == 0 {
+		grantedResource = stored.GrantedAudience
+	}
+
 	requestedAt := stored.RequestedAt
 	if requestedAt.IsZero() {
 		requestedAt = time.Now().UTC()
@@ -464,8 +604,54 @@ func (s *Storage) rowToRequester(ctx context.Context, row Session, session oauth
 		RequestedScope:    requestedScopes,
 		RequestedAudience: append(oauth2.Arguments{}, stored.RequestedAudience...),
 		GrantedAudience:   append(oauth2.Arguments{}, stored.GrantedAudience...),
+		RequestedResource: append(oauth2.Arguments{}, stored.RequestedResource...),
+		GrantedResource:   append(oauth2.Arguments{}, grantedResource...),
 		Form:              cloneValues(stored.Form),
 	}, nil
+}
+
+// upgradeLegacySession rewrites session data stored before v0.7.0, when the
+// provider was ory/fosite, into the form the current provider reads. Fosite
+// stored the ID token dates as RFC 3339 strings, with the zero time for an unset
+// date, and kept the request time in the claims as `rat`. A value that is not
+// such a date is passed on unchanged, so the provider still refuses it.
+func upgradeLegacySession(session map[string]any) map[string]any {
+	claims, ok := session["id_token_claims"].(map[string]any)
+	if !ok {
+		return session
+	}
+	session, claims = maps.Clone(session), maps.Clone(claims)
+	session["id_token_claims"] = claims
+
+	for _, name := range []string{"exp", "iat", "auth_time"} {
+		date, ok := legacyDate(claims[name])
+		if !ok {
+			continue
+		}
+		if date.IsZero() {
+			delete(claims, name)
+			continue
+		}
+		// Whole seconds round down, so an expiry never moves later.
+		claims[name] = date.Unix()
+	}
+
+	if requestedAt, ok := claims["rat"]; ok {
+		if _, exists := session["requested_at"]; !exists {
+			session["requested_at"] = requestedAt
+		}
+		delete(claims, "rat")
+	}
+	return session
+}
+
+func legacyDate(value any) (time.Time, bool) {
+	text, ok := value.(string)
+	if !ok {
+		return time.Time{}, false
+	}
+	date, err := time.Parse(time.RFC3339Nano, text)
+	return date, err == nil
 }
 
 type clientWrapper struct {
@@ -502,7 +688,16 @@ func (c clientWrapper) GetResource() oauth2.Arguments {
 }
 func (c clientWrapper) IsPublic() bool { return c.client.IsPublic }
 
+// refreshTokenLink ties a refresh token to the access token issued beside it and
+// to the refresh token it replaced.
+type refreshTokenLink struct {
+	AccessSignature string `json:"accessSignature,omitempty"`
+	RotatedFrom     string `json:"rotatedFrom,omitempty"`
+}
+
 type storedRequestData struct {
+	refreshTokenLink
+
 	Session           map[string]any      `json:"session,omitempty"`
 	Form              map[string][]string `json:"form,omitempty"`
 	RequestedAt       time.Time           `json:"requestedAt,omitempty"`
@@ -510,15 +705,20 @@ type storedRequestData struct {
 	GrantedScopes     []string            `json:"grantedScopes,omitempty"`
 	RequestedAudience []string            `json:"requestedAudience,omitempty"`
 	GrantedAudience   []string            `json:"grantedAudience,omitempty"`
+	RequestedResource []string            `json:"requestedResource,omitempty"`
+	GrantedResource   []string            `json:"grantedResource,omitempty"`
 }
 
-func marshalRequestData(requester oauth2.Requester) (map[string]any, error) {
+func marshalRequestData(requester oauth2.Requester, link refreshTokenLink) (map[string]any, error) {
 	stored := storedRequestData{
+		refreshTokenLink:  link,
 		RequestedAt:       requester.GetRequestedAt(),
 		RequestedScopes:   append([]string{}, requester.GetRequestedScopes()...),
 		GrantedScopes:     append([]string{}, requester.GetGrantedScopes()...),
 		RequestedAudience: append([]string{}, requester.GetRequestedAudience()...),
 		GrantedAudience:   append([]string{}, requester.GetGrantedAudience()...),
+		RequestedResource: append([]string{}, requester.GetRequestedResource()...),
+		GrantedResource:   append([]string{}, requester.GetGrantedResource()...),
 		Form:              map[string][]string{},
 	}
 	if stored.RequestedAt.IsZero() {

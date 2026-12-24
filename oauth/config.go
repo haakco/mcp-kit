@@ -39,8 +39,9 @@ type Config struct {
 
 	AuditEmitter audit.Emitter
 
-	// RefreshReplayWindow lets parallel clients replay the same successful
-	// refresh-token response for a short window after rotation.
+	// RefreshReplayWindow lets this process answer a repeated refresh token with
+	// the same response instead of new tokens. It cannot outlast
+	// storage.RefreshTokenGracePeriod, which decides whether a repeat is allowed.
 	RefreshReplayWindow time.Duration
 	Now                 func() time.Time
 
@@ -79,11 +80,14 @@ func (c *Config) applyDefaults() error {
 	if len(c.Secret) != 32 {
 		return fmt.Errorf("oauth secret must be exactly 32 bytes, got %d", len(c.Secret))
 	}
+	// Discovery publishes the issuer without a trailing slash, and clients compare
+	// it to `iss` exactly.
+	c.Issuer = strings.TrimRight(c.Issuer, "/")
 	if c.Issuer == "" {
 		return fmt.Errorf("oauth issuer is required")
 	}
 	if c.Audience == "" {
-		c.Audience = strings.TrimRight(c.Issuer, "/") + "/mcp"
+		c.Audience = c.Issuer + "/mcp"
 	}
 	if c.Store == nil {
 		return fmt.Errorf("oauth store is required")

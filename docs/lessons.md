@@ -74,7 +74,7 @@ curl -fsS -X POST "$MCP_BASE_URL/mcp" \
 
 Assert on the discover response:
 
-- `supportedVersions` is exactly `["2026-07-28"]`.
+- `supportedVersions` includes `2026-07-28`, and the earlier revisions unless the server deliberately dropped them.
 - No `Mcp-Session-Id` response header appears.
 - `resultType` is `complete`, and `ttlMs` / `cacheScope` are present.
 
@@ -161,6 +161,10 @@ timeline without storing token values. Audit every request, including followers
 coalesced behind `singleflight`; otherwise concurrent stale-token use is silently
 undercounted.
 
+Decide whether a repeat is allowed in shared storage, never in one process. With a per-process cache, replica A accepts
+a stolen token that replica B refuses, and neither revokes the sign-in. The kit allows a repeat for 30 seconds, until
+the successor is used, and then revokes every token of the sign-in.
+
 ### OG-11 - Client ID Metadata Documents are a server-side fetch of caller-supplied URLs
 
 MCP 2026-07-28 prefers Client ID Metadata Documents (SEP-991): the client's `client_id` is an HTTPS URL, and the
@@ -169,11 +173,13 @@ implementation needs, at minimum:
 
 - an exact match between the document's `client_id` and the URL it was served from, or one host can serve metadata for
   another's identity;
-- loopback, private, link-local, multicast, and unspecified targets refused **after** DNS resolution, with the resolved
-  address dialled rather than re-resolved;
-- bounded time, response size, and redirect count, each redirect re-validated;
+- every special-use address refused, not only the private ranges, and checked on the socket that connects
+  (`net.Dialer.Control`) rather than on an earlier lookup, which DNS rebinding defeats;
+- no redirects, or an open redirect on a trusted host can publish metadata under its identity;
+- bounded time and response size;
 - no credentials or fragment in the URL, and a non-root path;
-- a scope claim intersected with what the server serves, so a document cannot widen its own access.
+- a scope claim intersected with what the server serves, so a document cannot widen its own access;
+- unknown fields ignored. Claude Code publishes `client_uri` and no `scope`, and must be able to sign in.
 
 Correct alternatives include a single well-tested implementation reused by every server in the fleet, or a validated
 third-party client. A hand-rolled fetch that skips the resolution check is an SSRF hole reachable by anyone who can
@@ -184,9 +190,8 @@ start an authorization flow.
 ### OG-12 - Authorization responses need `iss`
 
 RFC 9207 adds `iss` to the authorization response so a client can confirm the response came from the issuer it started
-the flow with before redeeming the code. Fosite does not emit it, so the kit adds it explicitly in both authorize
-handlers. `cliauth` rejects a mismatched `iss` before token exchange, and accepts a missing one for compatibility with
-issuers that predate the RFC.
+the flow with before redeeming the code. The kit sends it on success and on errors. `cliauth` compares it exactly, before
+it reads the code or the error, and accepts a missing one only from a server that does not advertise it.
 
 ### OG-13 - Bearer challenge auth-params must be quoted
 
@@ -228,7 +233,10 @@ The legacy sequence was `initialize` → `notifications/initialized` → first r
 1. `server/discover` — one POST, no session, negotiated inline.
 2. Any request, each self-contained.
 
-Every request carries `_meta["io.modelcontextprotocol/protocolVersion"]` and
+Clients on earlier revisions still send `initialize`. The SDK answers it statelessly when `SupportedProtocolVersions` is
+unset. A server that lists only `2026-07-28` refuses them, and SDK v1.9.1 does so already on `initialize`.
+
+Every 2026-07-28 request carries `_meta["io.modelcontextprotocol/protocolVersion"]` and
 `_meta["io.modelcontextprotocol/clientCapabilities"]`, and HTTP requests mirror the version in
 `Mcp-Protocol-Version` and the method in `Mcp-Method`. `tools/call`, `resources/read`, and `prompts/get` also need
 `Mcp-Name`. A body/header disagreement is `-32020`.
@@ -239,26 +247,17 @@ neither required nor emitted.
 
 `ping` is removed: the server answers `-32601`. Do not enable `ServerOptions.KeepAlive`.
 
-### TQ-04 - Unsupported *legacy* protocol versions get plain text, not `-32022`
+### TQ-04 - The SDK refuses unknown *legacy* protocol versions in plain text
 
-For a requested version **at or after** 2026-07-28 the SDK returns a proper JSON-RPC error:
-
-```json
-{"error":{"code":-32022,"message":"unsupported protocol version","data":{"supported":["2026-07-28"],"requested":"2027-01-01"}}}
-```
-
-For a requested version **before** 2026-07-28 the rejection happens during HTTP transport setup, before the JSON-RPC
-layer, and the body is `text/plain`:
+For a requested version at or after 2026-07-28 the SDK returns JSON-RPC `-32022` with the supported versions. For an
+unknown version before that, it refuses the request during HTTP setup with `text/plain`:
 
 ```text
-Bad Request: Unsupported protocol version (supported versions: 2026-07-28)
+Bad Request: Unsupported protocol version (supported versions: 2026-07-28,2025-11-25)
 ```
 
-A modern-only server therefore answers a stale legacy client with a body that client cannot parse, so it cannot learn
-the supported versions and retry. `testkit/contract_test.go`
-(`TestLegacyProtocolVersionHeaderGetsPlainTextRejection`) pins this so a fix is visible. Closing it means teaching
-`mcpmw.Envelope` about supported revisions, which changes that middleware's public signature; treat it as its own
-change rather than smuggling it into a migration.
+A client cannot parse that, so it cannot retry with a version the server supports. `mcpmw.Envelope` turns it into the
+same `400` + `-32022` error with `supported` and `requested`. `testkit/contract_test.go` covers it.
 
 ### TQ-05 - `-32021` has no server-side producer in the Go SDK
 
@@ -266,19 +265,10 @@ change rather than smuggling it into a migration.
 conformance suite defines the behaviour, but the SDK never returns that code on its own: it is reached only through a
 reference-server diagnostic tool. Do not claim `-32021` coverage from SDK behaviour alone.
 
-### TQ-06 - The SDK now emits JSON-RPC for errors the kit's envelope used to rewrite
+### TQ-06 - The SDK emits JSON-RPC for most errors the kit's envelope rewrites
 
-Against SDK v1.8.0 the cases `mcpmw.Envelope` was written for arrive as proper JSON-RPC, not plain text:
-
-| Request | Response |
-|---|---|
-| malformed JSON body | `200` + `-32700` |
-| missing `id` | `200` + `-32600` |
-| unknown method | `404` + `-32601` (SEP-2575 requires 404) |
-
-`Envelope` only rewrites `400` + `text/plain`, so those rules are unreachable for SDK-backed handlers and the
-middleware is a no-op there. Keep it for non-SDK handlers and for the plain-text rejections that remain (an empty POST
-body, and legacy protocol versions per TQ-04), and do not assume it is doing work it is not.
+Since SDK v1.8.0 a malformed body, a missing `id`, and an unknown method arrive as JSON-RPC. `Envelope` only rewrites
+`400` + `text/plain`, so for SDK handlers it matters only for refused legacy versions (TQ-04). It keeps the status.
 
 ### TQ-07 - HTTP status is part of the contract, not decoration
 

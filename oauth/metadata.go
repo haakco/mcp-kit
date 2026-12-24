@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 )
 
 // ProtectedResourceMetadataConfig configures RFC 9728 protected resource metadata.
@@ -45,6 +46,7 @@ type authorizationServerMetadata struct {
 	Resource                          string   `json:"resource,omitempty"`
 	ResourceMetadataURL               string   `json:"resource_metadata,omitempty"`
 	ClientIDMetadataDocumentSupported bool     `json:"client_id_metadata_document_supported,omitempty"`
+	IssuerParameterSupported          bool     `json:"authorization_response_iss_parameter_supported"`
 	GrantTypesSupported               []string `json:"grant_types_supported"`
 	ResponseTypesSupported            []string `json:"response_types_supported"`
 	ResponseModesSupported            []string `json:"response_modes_supported"`
@@ -78,13 +80,14 @@ func AuthorizationServerMetadataHandler(cfg AuthorizationServerMetadataConfig) h
 			return
 		}
 		writeMetadataJSON(w, authorizationServerMetadata{
-			Issuer:                            cfg.Issuer,
+			Issuer:                            strings.TrimRight(cfg.Issuer, "/"),
 			AuthorizationEndpoint:             cfg.AuthorizationEndpoint,
 			TokenEndpoint:                     cfg.TokenEndpoint,
 			RegistrationEndpoint:              cfg.RegistrationEndpoint,
 			Resource:                          cfg.Resource,
 			ResourceMetadataURL:               cfg.ResourceMetadataURL,
 			ClientIDMetadataDocumentSupported: cfg.ClientIDMetadataDocumentSupported,
+			IssuerParameterSupported:          true,
 			GrantTypesSupported:               []string{"authorization_code", "refresh_token"},
 			ResponseTypesSupported:            []string{"code"},
 			ResponseModesSupported:            []string{"query"},

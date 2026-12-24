@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -79,6 +80,8 @@ func (d DiscoveryConfig) OpenIDConfiguration() map[string]any {
 		"scopes_supported":                      append([]string{}, d.ScopesSupported...),
 		"token_endpoint_auth_methods_supported": []string{"none", "client_secret_basic", "client_secret_post"},
 		"code_challenge_methods_supported":      []string{"S256"},
+		// The authorize handlers add iss (RFC 9207), including to errors.
+		"authorization_response_iss_parameter_supported": true,
 	}
 	if d.ResourceURL != "" {
 		doc["resource"] = d.ResourceURL
@@ -126,6 +129,8 @@ func (d DiscoveryConfig) ProtectedResourceHandler(resourceURL string) http.Handl
 }
 
 // RegisterRoutes mounts discovery routes. If ResourceURL is empty, it uses issuer + "/mcp".
+// An issuer with a path is also served at the path-specific forms that MCP
+// clients try.
 func (d DiscoveryConfig) RegisterRoutes(mux *http.ServeMux, cfg RouteConfig) {
 	resourceURL := cfg.ResourceURL
 	if resourceURL == "" {
@@ -148,6 +153,17 @@ func (d DiscoveryConfig) RegisterRoutes(mux *http.ServeMux, cfg RouteConfig) {
 	}
 	if cfg.JWKS != nil {
 		mux.Handle("/.well-known/jwks.json", cfg.JWKS)
+	}
+	issuer, err := url.Parse(d.Issuer)
+	if err != nil || issuer.EscapedPath() == "" {
+		return
+	}
+	issuerPath := issuer.EscapedPath()
+	mux.Handle("/.well-known/oauth-authorization-server"+issuerPath, d.AuthorizationServerHandler())
+	mux.Handle("/.well-known/openid-configuration"+issuerPath, d.OpenIDConfigurationHandler())
+	mux.Handle(issuerPath+"/.well-known/openid-configuration", d.OpenIDConfigurationHandler())
+	if cfg.JWKS != nil {
+		mux.Handle(issuerPath+"/.well-known/jwks.json", cfg.JWKS)
 	}
 }
 

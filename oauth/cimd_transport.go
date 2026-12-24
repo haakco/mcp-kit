@@ -1,12 +1,15 @@
 package oauth
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
+	"syscall"
 	"time"
+
+	"authelia.com/provider/oauth2"
 )
 
 // errBlockedTarget reports that a client metadata URL resolved to a network
@@ -16,7 +19,6 @@ var errBlockedTarget = errors.New("client metadata: blocked network target")
 const (
 	clientMetadataFetchTimeout  = 5 * time.Second
 	clientMetadataMaxBytes      = 64 << 10
-	clientMetadataMaxRedirects  = 3
 	clientMetadataDialTimeout   = 5 * time.Second
 	clientMetadataMaxCacheItems = 256
 )
@@ -25,81 +27,52 @@ const (
 // metadata documents.
 //
 // The server fetches a URL supplied by an unauthenticated caller, so the client
-// is bounded on every axis that matters: it refuses loopback, private,
-// link-local, multicast, and unspecified addresses after DNS resolution, dials
-// the address it validated rather than re-resolving it, caps redirects, and
-// applies a total timeout. Response size is bounded by the caller.
+// connects only to public addresses, ignores proxy settings, follows no
+// redirects, and applies a total timeout. Response size is bounded by the
+// caller.
 func newClientMetadataHTTPClient(allowLoopback bool) *http.Client {
-	dialer := &net.Dialer{Timeout: clientMetadataDialTimeout}
-	resolver := &net.Resolver{}
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(address)
-			if err != nil {
-				return nil, fmt.Errorf("client metadata: split address %q: %w", address, err)
-			}
-			addrs, err := resolver.LookupIPAddr(ctx, host)
-			if err != nil {
-				return nil, fmt.Errorf("client metadata: resolve %q: %w", host, err)
-			}
-			if len(addrs) == 0 {
-				return nil, fmt.Errorf("%w: %q has no addresses", errBlockedTarget, host)
-			}
+	return newClientMetadataHTTPClientWithResolver(allowLoopback, nil)
+}
 
-			var lastErr error
-			for _, addr := range addrs {
-				if !clientMetadataTargetAllowed(addr.IP, allowLoopback) {
-					lastErr = fmt.Errorf("%w: %s", errBlockedTarget, addr.IP)
-					continue
-				}
-				// Dial the address that was validated. Re-resolving here would let
-				// a rebinding resolver swap in a blocked address between the check
-				// and the connection.
-				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(addr.IP.String(), port))
-				if dialErr != nil {
-					lastErr = dialErr
-					continue
-				}
-				return conn, nil
-			}
-			if lastErr == nil {
-				lastErr = fmt.Errorf("%w: %q", errBlockedTarget, host)
-			}
-			return nil, lastErr
+func newClientMetadataHTTPClientWithResolver(allowLoopback bool, resolver *net.Resolver) *http.Client {
+	dialer := &net.Dialer{
+		Timeout:  clientMetadataDialTimeout,
+		Resolver: resolver,
+		// Control runs on the socket after name resolution, for every address
+		// tried. DNS cannot swap in another address after this check.
+		Control: func(_, address string, _ syscall.RawConn) error {
+			return checkClientMetadataTarget(address, allowLoopback)
 		},
-		DisableKeepAlives:   true,
-		MaxIdleConns:        0,
-		TLSHandshakeTimeout: clientMetadataDialTimeout,
 	}
-
 	return &http.Client{
-		Transport: transport,
-		Timeout:   clientMetadataFetchTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= clientMetadataMaxRedirects {
-				return fmt.Errorf("client metadata: exceeded %d redirects", clientMetadataMaxRedirects)
-			}
-			// TLS certificate validation still uses the URL host, so a redirect
-			// cannot smuggle in a different identity.
-			if _, ok := clientMetadataURL(req.URL, allowLoopback); !ok {
-				return fmt.Errorf("client metadata: redirect to disallowed URL %q", req.URL.Redacted())
-			}
-			return nil
+		Transport: &http.Transport{
+			DialContext:         dialer.DialContext,
+			DisableKeepAlives:   true,
+			TLSHandshakeTimeout: clientMetadataDialTimeout,
+		},
+		Timeout: clientMetadataFetchTimeout,
+		// An open redirect on a client's host would let anyone publish metadata
+		// under that host's identity.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
 		},
 	}
 }
 
-// clientMetadataTargetAllowed reports whether the server may connect to ip.
+// checkClientMetadataTarget refuses a dialled ip:port that is not public.
 // Loopback is permitted only when the deployment has explicitly opted into
 // local development.
-func clientMetadataTargetAllowed(ip net.IP, allowLoopback bool) bool {
-	if ip.IsLoopback() {
-		return allowLoopback
+func checkClientMetadataTarget(address string, allowLoopback bool) error {
+	target, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return fmt.Errorf("%w: %q", errBlockedTarget, address)
 	}
-	return !ip.IsPrivate() &&
-		!ip.IsLinkLocalUnicast() &&
-		!ip.IsLinkLocalMulticast() &&
-		!ip.IsInterfaceLocalMulticast() &&
-		!ip.IsMulticast() &&
-		!ip.IsUnspecified()
+	addr := target.Addr().Unmap()
+	if allowLoopback && addr.IsLoopback() {
+		return nil
+	}
+	if oauth2.IsSpecialUseAddress(addr) {
+		return fmt.Errorf("%w: %s", errBlockedTarget, addr)
+	}
+	return nil
 }

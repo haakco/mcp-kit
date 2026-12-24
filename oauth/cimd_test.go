@@ -75,7 +75,6 @@ func newTestFetcher(t *testing.T, cfg oauth.ClientIDMetadataConfig, now func() t
 	return oauth.NewClientIDMetadataFetcher(cfg, oauth.ClientMetadataPolicy{
 		Audience:      "https://mcp.example.test/mcp",
 		AllowedScopes: []string{"openid", "mcp.read", "mcp.write"},
-		DefaultScopes: []string{"openid"},
 	}, now)
 }
 
@@ -104,6 +103,30 @@ func TestClientIDMetadataResolvesValidDocument(t *testing.T) {
 	}
 	if strings.Join(client.Scopes, " ") != "mcp.read" {
 		t.Fatalf("scopes = %#v, want [mcp.read]", client.Scopes)
+	}
+}
+
+// The document Claude Code publishes carries fields the kit does not use and no
+// scope or client secret.
+func TestClientIDMetadataAcceptsUnknownFieldsAndMissingScope(t *testing.T) {
+	metadata := newMetadataServer(t)
+	metadata.body = fmt.Sprintf(`{
+		"client_id": %q,
+		"client_name": "Test Client",
+		"client_uri": "https://client.example.test",
+		"redirect_uris": ["http://localhost/callback"],
+		"software_id": "test",
+		"token_endpoint_auth_method": "none"
+	}`, metadata.clientID())
+	fetcher := newTestFetcher(t, oauth.ClientIDMetadataConfig{}, nil)
+
+	client, err := fetcher.ResolveClient(t.Context(), metadata.clientID())
+	if err != nil {
+		t.Fatalf("ResolveClient: %v", err)
+	}
+	// The user still approves the scopes; the client may ask for any served one.
+	if got := strings.Join(client.Scopes, " "); got != "openid mcp.read mcp.write" {
+		t.Fatalf("scopes = %q, want every scope the server serves", got)
 	}
 }
 
@@ -149,7 +172,7 @@ func TestClientIDMetadataRequiresAllowLoopbackForLocalhost(t *testing.T) {
 	metadata := newMetadataServer(t)
 	fetcher := oauth.NewClientIDMetadataFetcher(
 		oauth.ClientIDMetadataConfig{},
-		oauth.ClientMetadataPolicy{AllowedScopes: []string{"mcp.read"}, DefaultScopes: []string{"mcp.read"}},
+		oauth.ClientMetadataPolicy{AllowedScopes: []string{"mcp.read"}},
 		time.Now,
 	)
 
@@ -174,60 +197,79 @@ func TestClientIDMetadataRejectsInvalidDocuments(t *testing.T) {
 	}{
 		{
 			name:    "client_id does not match the URL",
-			body:    `{"client_id":"https://other.example.test/client.json","redirect_uris":["http://127.0.0.1:8765/callback"]}`,
+			body:    `{"client_id":"https://other.example.test/client.json","client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"]}`,
 			wantErr: "does not match",
 		},
 		{
 			name:    "missing redirect_uris",
-			body:    fmt.Sprintf(`{"client_id":%q}`, metadata.clientID()),
+			body:    fmt.Sprintf(`{"client_id":%q,"client_name":"x"}`, metadata.clientID()),
 			wantErr: "redirect_uris is required",
 		},
 		{
 			name: "unsafe redirect uri",
 			body: fmt.Sprintf(
-				`{"client_id":%q,"redirect_uris":["http://example.test/callback"]}`, metadata.clientID()),
+				`{"client_id":%q,"client_name":"x","redirect_uris":["http://example.test/callback"]}`, metadata.clientID()),
 			wantErr: "loopback",
 		},
 		{
 			name: "redirect uri with fragment",
 			body: fmt.Sprintf(
-				`{"client_id":%q,"redirect_uris":["http://127.0.0.1:8765/callback#x"]}`, metadata.clientID()),
+				`{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback#x"]}`, metadata.clientID()),
 			wantErr: "fragment",
 		},
 		{
 			name: "unsupported grant type",
 			body: fmt.Sprintf(
-				`{"client_id":%q,"redirect_uris":["http://127.0.0.1:8765/callback"],"grant_types":["client_credentials"]}`,
+				`{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"],"grant_types":["client_credentials"]}`,
 				metadata.clientID()),
 			wantErr: "grant type",
 		},
 		{
 			name: "unsupported response type",
 			body: fmt.Sprintf(
-				`{"client_id":%q,"redirect_uris":["http://127.0.0.1:8765/callback"],"response_types":["token"]}`,
+				`{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"],"response_types":["token"]}`,
 				metadata.clientID()),
 			wantErr: "response type",
 		},
 		{
 			name: "unsupported application type",
 			body: fmt.Sprintf(
-				`{"client_id":%q,"redirect_uris":["http://127.0.0.1:8765/callback"],"application_type":"desktop"}`,
+				`{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"],"application_type":"desktop"}`,
 				metadata.clientID()),
 			wantErr: "application_type",
 		},
 		{
 			name: "confidential auth method",
 			body: fmt.Sprintf(
-				`{"client_id":%q,"redirect_uris":["http://127.0.0.1:8765/callback"],"token_endpoint_auth_method":"client_secret_basic"}`,
+				`{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"],"token_endpoint_auth_method":"client_secret_basic"}`,
 				metadata.clientID()),
 			wantErr: "client secret",
 		},
 		{
 			name: "scope outside the server policy",
 			body: fmt.Sprintf(
-				`{"client_id":%q,"redirect_uris":["http://127.0.0.1:8765/callback"],"scope":"mcp.admin"}`,
+				`{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"],"scope":"mcp.admin"}`,
 				metadata.clientID()),
 			wantErr: "not allowed",
+		},
+		{
+			name:    "missing client_name",
+			body:    fmt.Sprintf(`{"client_id":%q,"redirect_uris":["http://127.0.0.1:8765/callback"]}`, metadata.clientID()),
+			wantErr: "client_name is required",
+		},
+		{
+			name: "published client secret",
+			body: fmt.Sprintf(
+				`{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"],"client_secret":"x"}`,
+				metadata.clientID()),
+			wantErr: "client_secret",
+		},
+		{
+			name: "client secret expiry",
+			body: fmt.Sprintf(
+				`{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"],"client_secret_expires_at":0}`,
+				metadata.clientID()),
+			wantErr: "client_secret",
 		},
 		{
 			name:    "non-200 status",
@@ -322,15 +364,13 @@ func TestClientIDMetadataHonoursCacheControlHeaders(t *testing.T) {
 	}
 }
 
-// TestClientIDMetadataTransportBlocksPrivateTargets proves the default fetch
-// client refuses loopback even when a document URL is shaped correctly, which
-// is the SSRF boundary an authorization server cannot rely on callers to
-// respect.
+// TestClientIDMetadataTransportBlocksPrivateTargets proves that a plain-HTTP
+// loopback client_id is refused without the development opt-in.
 func TestClientIDMetadataTransportBlocksPrivateTargets(t *testing.T) {
 	metadata := newMetadataServer(t)
 	fetcher := oauth.NewClientIDMetadataFetcher(
 		oauth.ClientIDMetadataConfig{AllowLoopback: false},
-		oauth.ClientMetadataPolicy{AllowedScopes: []string{"mcp.read"}, DefaultScopes: []string{"mcp.read"}},
+		oauth.ClientMetadataPolicy{AllowedScopes: []string{"mcp.read"}},
 		time.Now,
 	)
 
@@ -341,6 +381,27 @@ func TestClientIDMetadataTransportBlocksPrivateTargets(t *testing.T) {
 	}
 	if hits := metadata.hits.Load(); hits != 0 {
 		t.Fatalf("HTTP hits = %d, want 0", hits)
+	}
+}
+
+// TestClientIDMetadataFetchDoesNotFollowRedirects keeps an open redirect on a
+// client's host from publishing another party's metadata under its identity.
+func TestClientIDMetadataFetchDoesNotFollowRedirects(t *testing.T) {
+	var identity string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/client.json", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/elsewhere.json", http.StatusFound)
+	})
+	mux.HandleFunc("/elsewhere.json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"]}`, identity)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	identity = server.URL + "/client.json"
+
+	fetcher := newTestFetcher(t, oauth.ClientIDMetadataConfig{}, nil)
+	if _, err := fetcher.ResolveClient(t.Context(), identity); err == nil {
+		t.Fatal("ResolveClient followed a redirect")
 	}
 }
 

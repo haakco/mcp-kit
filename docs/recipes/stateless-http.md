@@ -8,7 +8,7 @@ accepts the revision over HTTP.
 ```go
 handler := mcp.NewStreamableHTTPHandler(
     func(*http.Request) *mcp.Server { return sdkServer },
-    &mcp.StreamableHTTPOptions{Stateless: true},
+    &mcp.StreamableHTTPOptions{Stateless: true, PropagateRequestCancellation: true},
 )
 ```
 

@@ -2,11 +2,15 @@ package entschema
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 
 	"entgo.io/ent"
 	"entgo.io/ent/schema/field"
 	"entgo.io/ent/schema/index"
 	"entgo.io/ent/schema/mixin"
+
+	"github.com/haakco/mcp-kit/oauth/storage"
 )
 
 type oauthSession struct {
@@ -19,7 +23,7 @@ func (oauthSession) Fields() []ent.Field {
 		field.String("session_type").
 			MaxLen(32).
 			Validate(validateSessionType).
-			Comment("Type: authorization_code, access_token, refresh_token, pkce, oidc"),
+			Comment("Type: " + strings.Join(storage.SessionTypes(), ", ")),
 		field.String("signature").
 			NotEmpty().
 			MaxLen(512).
@@ -65,10 +69,8 @@ func (oauthSession) Indexes() []ent.Index {
 }
 
 func validateSessionType(value string) error {
-	switch value {
-	case "authorization_code", "access_token", "refresh_token", "pkce", "oidc":
-		return nil
-	default:
+	if !slices.Contains(storage.SessionTypes(), value) {
 		return fmt.Errorf("invalid session_type %q", value)
 	}
+	return nil
 }

@@ -99,6 +99,31 @@ func TestDiscoveryProtectedResourceMetadataIncludesResourceName(t *testing.T) {
 	}
 }
 
+func TestDiscoveryServesEveryFormForIssuerWithPath(t *testing.T) {
+	const issuer = "https://auth.example.test/tenant1"
+	mux := http.NewServeMux()
+	oidc.NewDiscoveryConfig(issuer, []string{"mcp.read"}).RegisterRoutes(mux, oidc.RouteConfig{
+		JWKS: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"keys":"served"}`)) }),
+	})
+
+	for _, path := range []string{
+		"/.well-known/oauth-authorization-server/tenant1",
+		"/.well-known/openid-configuration/tenant1",
+		"/tenant1/.well-known/openid-configuration",
+	} {
+		assertJSONField(t, mux, path, "issuer", issuer)
+		assertJSONField(t, mux, path, "jwks_uri", issuer+"/.well-known/jwks.json")
+	}
+	assertJSONField(t, mux, "/tenant1/.well-known/jwks.json", "keys", "served")
+}
+
+func TestDiscoveryAdvertisesIssuerParameter(t *testing.T) {
+	doc := oidc.NewDiscoveryConfig("https://auth.example.test", nil).AuthorizationServerMetadata()
+	if doc["authorization_response_iss_parameter_supported"] != true {
+		t.Fatalf("metadata = %#v, want authorization_response_iss_parameter_supported", doc)
+	}
+}
+
 func TestDiscoveryRegisterRoutes(t *testing.T) {
 	cfg := oidc.NewDiscoveryConfig("https://auth.example.test", []string{"mcp.read"})
 	mux := http.NewServeMux()

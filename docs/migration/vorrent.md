@@ -26,6 +26,7 @@ drops two `mcpkit.Config` fields.
    `SupportedProtocolVersions: []string{mcpkit.ProtocolVersion}` and `Capabilities: &mcp.ServerCapabilities{}` to the
    `mcp.NewServer` options. The explicit empty value stops the SDK advertising the deprecated default logging
    capability.
+   **Since v0.8.0:** remove `SupportedProtocolVersions` again, or clients on earlier revisions are refused.
 6. **Cache policy.** Add `SetCacheable: mcpkit.PrivateCache(mcpkit.DefaultCacheTTL)`. Every Vorrent MCP result is
    authenticated and caller-varying.
 7. **Stateless transport.** In `internal/api/http_server.go`, the SDK handler passed to `mcpkit.New` must be built with
