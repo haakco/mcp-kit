@@ -378,7 +378,7 @@ func (s *Storage) refreshTokenRow(ctx context.Context, signature string) (Sessio
 }
 
 // refreshTokenRepeatable reports whether a used refresh token is still in its
-// grace period.
+// grace period. Consumers revoke by marking rows inactive, which ends it.
 func (s *Storage) refreshTokenRepeatable(ctx context.Context, signature string) (bool, error) {
 	grace, err := s.store.GetSession(ctx, SessionTypeRefreshToken, rotatedPrefix+signature)
 	if errors.Is(err, ErrNotFound) {
@@ -387,7 +387,7 @@ func (s *Storage) refreshTokenRepeatable(ctx context.Context, signature string) 
 	if err != nil {
 		return false, fmt.Errorf("query refresh token grace period: %w", err)
 	}
-	return grace.ExpiresAt != nil && s.now().Before(*grace.ExpiresAt), nil
+	return grace.Active && grace.ExpiresAt != nil && s.now().Before(*grace.ExpiresAt), nil
 }
 
 func (s *Storage) RevokeAccessToken(ctx context.Context, requestID string) error {
