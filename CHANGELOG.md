@@ -71,7 +71,8 @@ skills refuse their clients until they change one setting each.
 
 1. Upgrade `mcp-kit`; Go raises the SDK and OAuth provider versions with it.
 2. Update tests or clients that expect `401` for `invalid_client` without Basic auth, `scope` on the redirect, JSON-RPC
-   error code `0`, or `float64` structured content.
+   error code `0`, or `float64` structured content. Tests that authorize twice need a new PKCE
+   `code_challenge` each time: since v0.7.0 the provider refuses one that the client already used.
 3. Code that uses `authelia.com/provider/oauth2` directly: a custom `Configurator` must implement several new methods,
    and `OmitRedirectScopeParam` is replaced by `IncludeRedirectScopeParam`. Consumers that pass `*oauth2.Config` need no
    change. Remove uses of `oauth2.ErrUnsupportedResponseMode`.
@@ -93,7 +94,7 @@ What each known consumer must change:
 
 | Consumer | Required scopes | Expected audience | PKCE | Cancellation, revisions and consent |
 |---|---|---|---|---|
-| custd | Not used | Not used | Not used | Admin `/mcp`: steps 6 and 7. Tenant and knowledge servers: step 7 |
+| custd | Not used | Not used | Not used | Step 7 on all three servers. The admin `/mcp` refuses earlier revisions on purpose; its refusal is now `400` with `-32022`. Take step 6 there to serve them |
 | vorrent | Not set, no change | **Must set `ExpectedAudience: resource` in `kitMCPHandler`.** It builds the server per request, so it starts without it but answers every MCP request with `500` | Own provider, already required | Steps 6 and 7 |
 | skills | **Must delete `cfg.Bearer.RequiredScopes = challengeScopes(...)` in `ConfigureKitServer`.** It lists every supported scope, so tokens with only `skills.read` would get `403`. Its tools check scopes themselves | Already set | Confidential clients must send PKCE | Steps 6 to 10. Its replay window of 5 minutes becomes 30 seconds |
 | meridian | Not set, no change | Already set | Confidential clients must send PKCE | Steps 7, 8 and 10 |
