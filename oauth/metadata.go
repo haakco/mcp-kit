@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 )
 
 // ProtectedResourceMetadataConfig configures RFC 9728 protected resource metadata.
@@ -79,7 +80,7 @@ func AuthorizationServerMetadataHandler(cfg AuthorizationServerMetadataConfig) h
 			return
 		}
 		writeMetadataJSON(w, authorizationServerMetadata{
-			Issuer:                            cfg.Issuer,
+			Issuer:                            strings.TrimRight(cfg.Issuer, "/"),
 			AuthorizationEndpoint:             cfg.AuthorizationEndpoint,
 			TokenEndpoint:                     cfg.TokenEndpoint,
 			RegistrationEndpoint:              cfg.RegistrationEndpoint,

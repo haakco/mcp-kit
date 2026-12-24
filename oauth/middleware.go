@@ -19,6 +19,7 @@ const (
 	contextKeyScopeType   contextKey = "oauth.scope_type"
 	contextKeyScopeTarget contextKey = "oauth.scope_target"
 	contextKeyAuthSource  contextKey = "oauth.source"
+	contextKeyMetadataURL contextKey = "oauth.resource_metadata_url"
 
 	// AuthSourceOAuth2 indicates a Fosite-issued bearer token authenticated the request.
 	AuthSourceOAuth2 = "oauth2"
@@ -44,6 +45,7 @@ type BearerConfig struct {
 	ResourceMetadataURL string
 	// RequiredScopes must all be granted to the OAuth token or PAT. A request
 	// without them gets 403 insufficient_scope, so the client can ask for more.
+	// A 401 names them too, so the client knows what to request at sign-in.
 	// List only what every request needs, not every scope the server supports.
 	RequiredScopes       []string
 	TokenValidator       TokenValidator
@@ -97,7 +99,8 @@ func Bearer(cfg BearerConfig) func(http.Handler) http.Handler {
 				writeBearerChallenge(w, cfg.ResourceMetadataURL, scopeHint, http.StatusForbidden)
 				return
 			}
-			next.ServeHTTP(w, r.WithContext(ctx))
+			// RequireScope names the metadata URL in its own challenges.
+			next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, contextKeyMetadataURL, cfg.ResourceMetadataURL)))
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if cfg.Introspector == nil && cfg.TokenValidator == nil && cfg.AllowUnauthenticated {
@@ -142,6 +145,11 @@ func Bearer(cfg BearerConfig) func(http.Handler) http.Handler {
 	}
 }
 
+func resourceMetadataURL(ctx context.Context) string {
+	value, _ := ctx.Value(contextKeyMetadataURL).(string)
+	return value
+}
+
 func hasScopes(granted oauth2.Arguments, required []string) bool {
 	for _, scope := range required {
 		if trimmed := strings.TrimSpace(scope); trimmed != "" && !granted.Has(trimmed) {
@@ -151,7 +159,8 @@ func hasScopes(granted oauth2.Arguments, required []string) bool {
 	return true
 }
 
-// RequireScope denies requests that lack scope.
+// RequireScope denies requests that lack scope. Use it inside Bearer, which
+// supplies the metadata URL for its challenges.
 func RequireScope(scope string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -164,7 +173,7 @@ func RequireScope(scope string) func(http.Handler) http.Handler {
 				if len(GetScopes(r.Context())) == 0 {
 					status = http.StatusUnauthorized
 				}
-				writeBearerChallenge(w, "", scope, status)
+				writeBearerChallenge(w, resourceMetadataURL(r.Context()), scope, status)
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -184,7 +193,7 @@ func RequireScopeForTarget(scope string, resolve TargetResolver) func(http.Handl
 			}
 			target, err := resolve(r)
 			if err != nil || !patCoversTarget(r.Context(), target) {
-				writeBearerChallenge(w, "", scope, http.StatusForbidden)
+				writeBearerChallenge(w, resourceMetadataURL(r.Context()), scope, http.StatusForbidden)
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -309,6 +318,9 @@ func writeBearerChallenge(w http.ResponseWriter, resourceMetadataURL string, req
 		return
 	}
 	challenge += `, error="invalid_token", error_description="Missing or invalid access token"`
+	if requiredScope != "" {
+		challenge += `, scope="` + quoteAuthParam(requiredScope) + `"`
+	}
 	w.Header().Set("WWW-Authenticate", challenge)
 	w.WriteHeader(status)
 	writeOAuthErrorBody(w, "invalid_token", "Missing or invalid access token")

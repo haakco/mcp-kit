@@ -89,8 +89,8 @@ func TestBearerRejects401WithWWWAuthenticate(t *testing.T) {
 	if !strings.Contains(authHeader, "resource_metadata=") {
 		t.Fatalf("WWW-Authenticate = %q, want resource metadata URL", authHeader)
 	}
-	if strings.Contains(authHeader, `scope=`) {
-		t.Fatalf("WWW-Authenticate = %q, did not want scope hint on invalid_token challenge", authHeader)
+	if !strings.Contains(authHeader, `scope="openid mcp.read mcp.write"`) {
+		t.Fatalf("WWW-Authenticate = %q, want the scopes to request", authHeader)
 	}
 	if !strings.Contains(authHeader, `error="invalid_token"`) {
 		t.Fatalf("WWW-Authenticate = %q, want invalid_token error", authHeader)
@@ -100,7 +100,7 @@ func TestBearerRejects401WithWWWAuthenticate(t *testing.T) {
 	}
 }
 
-func TestBearerInvalidTokenChallengeOmitsScopeHint(t *testing.T) {
+func TestBearerInvalidTokenChallengeNamesRequiredScopes(t *testing.T) {
 	middleware := oauth.Bearer(oauth.BearerConfig{
 		Introspector:        &mockIntrospector{validTokens: map[string]*oauth2.AccessRequest{}},
 		ExpectedAudience:    "https://mcp.example.test/mcp",
@@ -124,8 +124,8 @@ func TestBearerInvalidTokenChallengeOmitsScopeHint(t *testing.T) {
 	if !strings.Contains(authHeader, "resource_metadata=") {
 		t.Fatalf("WWW-Authenticate = %q, want resource metadata URL", authHeader)
 	}
-	if strings.Contains(authHeader, `scope=`) {
-		t.Fatalf("WWW-Authenticate = %q, did not want scope hint on invalid_token challenge", authHeader)
+	if !strings.Contains(authHeader, `scope="mcp.read mcp.write"`) {
+		t.Fatalf("WWW-Authenticate = %q, want the scopes to request", authHeader)
 	}
 	if !strings.Contains(authHeader, `error="invalid_token"`) {
 		t.Fatalf("WWW-Authenticate = %q, want invalid_token error", authHeader)
@@ -267,6 +267,40 @@ func TestBearerRejectsInsufficientScope(t *testing.T) {
 	}
 	if !strings.Contains(authHeader, `error="insufficient_scope"`) {
 		t.Fatalf("WWW-Authenticate = %q, want insufficient_scope error", authHeader)
+	}
+}
+
+// TestRequireScopeChallengeNamesResourceMetadata covers step-up: a client can
+// only ask for more scope if the challenge says where to ask.
+func TestRequireScopeChallengeNamesResourceMetadata(t *testing.T) {
+	const metadataURL = "https://mcp.example.test/.well-known/oauth-protected-resource"
+	bearer := oauth.Bearer(oauth.BearerConfig{
+		TokenValidator: &mockPATValidator{result: &oauth.PATAuthResult{
+			UserID: "user-1", Scopes: []string{"mcp.read", "mcp.write"}, ScopeType: "project", ScopeTarget: "alpha",
+		}},
+		ResourceMetadataURL: metadataURL,
+	})
+	unreachable := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("handler was called") })
+	tests := map[string]http.Handler{
+		"missing scope": oauth.RequireScope("mcp.admin")(unreachable),
+		"wrong target": oauth.RequireScopeForTarget("mcp.write", func(*http.Request) (oauth.Target, error) {
+			return oauth.Target{ScopeType: "project", Target: "beta"}, nil
+		})(unreachable),
+	}
+	for name, handler := range tests {
+		t.Run(name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+			request.Header.Set("Authorization", "Bearer pat")
+			response := httptest.NewRecorder()
+			bearer(handler).ServeHTTP(response, request)
+
+			if response.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403", response.Code)
+			}
+			if got := response.Header().Get("WWW-Authenticate"); !strings.Contains(got, `resource_metadata="`+metadataURL+`"`) {
+				t.Fatalf("WWW-Authenticate = %q, want resource_metadata", got)
+			}
+		})
 	}
 }
 
@@ -578,7 +612,7 @@ func TestBearerChallengeShapePerRejectionReason(t *testing.T) {
 			withScope:     "mcp.write",
 			wantCode:      http.StatusUnauthorized,
 			wantError:     "invalid_token",
-			wantScopeHint: "",
+			wantScopeHint: "mcp.write",
 		},
 		{
 			name:          "insufficient scope",
@@ -625,10 +659,10 @@ func TestBearerChallengeShapePerRejectionReason(t *testing.T) {
 			}
 			hasScopeHint := strings.Contains(challenge, `scope="`)
 			if tt.wantScopeHint == "" && hasScopeHint {
-				t.Fatalf("WWW-Authenticate = %q, want no scope hint on invalid_token", challenge)
+				t.Fatalf("WWW-Authenticate = %q, want no scope hint without required scopes", challenge)
 			}
 			if tt.wantScopeHint != "" && !strings.Contains(challenge, `scope="`+tt.wantScopeHint+`"`) {
-				t.Fatalf("WWW-Authenticate = %q, want scope=%q on insufficient_scope", challenge, tt.wantScopeHint)
+				t.Fatalf("WWW-Authenticate = %q, want scope=%q", challenge, tt.wantScopeHint)
 			}
 		})
 	}

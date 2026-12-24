@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"authelia.com/provider/oauth2"
+
 	"github.com/haakco/mcp-kit/audit"
 	"github.com/haakco/mcp-kit/oauth"
 	"github.com/haakco/mcp-kit/oauth/keys"
@@ -389,6 +391,37 @@ func TestAuthorizeResponseIncludesIssuer(t *testing.T) {
 	// issuer it started the flow with before redeeming the code.
 	if got := callbackURL.Query().Get("iss"); got != "https://mcp.example.test" {
 		t.Fatalf("iss = %q, want the configured issuer; callback=%s", got, callbackURL)
+	}
+}
+
+// TestAuthorizeErrorIncludesIssuer: the metadata advertises `iss`, so a client
+// must discard an error response that lacks it.
+func TestAuthorizeErrorIncludesIssuer(t *testing.T) {
+	store := storage.NewMemoryStore()
+	// Discovery publishes the issuer without its trailing slash.
+	provider := newTestProviderWithConfig(t, store, oauth.Config{Issuer: "https://mcp.example.test/"})
+	savePKCEClient(t, store)
+	server := httptest.NewServer(provider.AuthorizeHandler(func(*http.Request) (oauth.Subject, error) {
+		return oauth.Subject{}, oauth2.ErrAccessDenied
+	}))
+	defer server.Close()
+
+	verifier := "test-code-verifier-1234567890-must-be-at-least-43-characters-long"
+	response, err := noRedirectClient().Get(authorizeURL(server.URL, verifier, "state-123456"))
+	if err != nil {
+		t.Fatalf("GET authorize: %v", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	callbackURL, err := url.Parse(response.Header.Get("Location"))
+	if err != nil {
+		t.Fatalf("parse callback URL: %v", err)
+	}
+	query := callbackURL.Query()
+	if query.Get("error") != "access_denied" {
+		t.Fatalf("error = %q, want access_denied; callback=%s", query.Get("error"), callbackURL)
+	}
+	if got := query["iss"]; len(got) != 1 || got[0] != "https://mcp.example.test" {
+		t.Fatalf("iss = %q, want the published issuer once", got)
 	}
 }
 
@@ -811,7 +844,9 @@ func newTestProviderWithConfig(t *testing.T, store storage.Store, cfg oauth.Conf
 		t.Fatalf("EnsureSigningKey() error = %v", err)
 	}
 
-	cfg.Issuer = "https://mcp.example.test"
+	if cfg.Issuer == "" {
+		cfg.Issuer = "https://mcp.example.test"
+	}
 	cfg.Secret = []byte("test-secret-must-be-32-bytes!!!!")
 	cfg.Store = store
 	cfg.KeyManager = manager
