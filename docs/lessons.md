@@ -173,9 +173,10 @@ implementation needs, at minimum:
 
 - an exact match between the document's `client_id` and the URL it was served from, or one host can serve metadata for
   another's identity;
-- loopback, private, link-local, multicast, and unspecified targets refused **after** DNS resolution, with the resolved
-  address dialled rather than re-resolved;
-- bounded time, response size, and redirect count, each redirect re-validated;
+- every special-use address refused, not only the private ranges, and checked on the socket that connects
+  (`net.Dialer.Control`) rather than on an earlier lookup, which DNS rebinding defeats;
+- no redirects, or an open redirect on a trusted host can publish metadata under its identity;
+- bounded time and response size;
 - no credentials or fragment in the URL, and a non-root path;
 - a scope claim intersected with what the server serves, so a document cannot widen its own access;
 - unknown fields ignored. Claude Code publishes `client_uri` and no `scope`, and must be able to sign in.
@@ -189,9 +190,8 @@ start an authorization flow.
 ### OG-12 - Authorization responses need `iss`
 
 RFC 9207 adds `iss` to the authorization response so a client can confirm the response came from the issuer it started
-the flow with before redeeming the code. Fosite does not emit it, so the kit adds it explicitly in both authorize
-handlers. `cliauth` rejects a mismatched `iss` before token exchange, and accepts a missing one for compatibility with
-issuers that predate the RFC.
+the flow with before redeeming the code. The kit sends it on success and on errors. `cliauth` compares it exactly, before
+it reads the code or the error, and accepts a missing one only from a server that does not advertise it.
 
 ### OG-13 - Bearer challenge auth-params must be quoted
 

@@ -132,6 +132,8 @@ The kit cannot do these for you, and MCP 2026-07-28 expects them:
 
 - Serve the issuer and the MCP endpoint over HTTPS, except on loopback.
 - Set `BearerConfig.ExpectedAudience` to the MCP resource URL. Construction fails without it when OAuth is on.
+- Leave `ClientIDMetadataConfig.AllowLoopback` off outside local development. With a custom `HTTPClient` there, you must
+  block special-use addresses and redirects yourself.
 - Never pass a client's token on to another service. Use your own credentials there.
 - Show `PageData.ClientName` **and** `PageData.RedirectHost` on the consent page. If you set your own
   `Content-Security-Policy`, keep `frame-ancestors 'none'`.
@@ -153,7 +155,7 @@ requires, see [docs/migration/new-server.md](docs/migration/new-server.md) and
 
 By default, `oauth.Config` issues 1-hour access tokens and 30-day rotating refresh tokens. The short access-token lifetime limits the stale-token window when a client keeps sending a token that the server has already invalidated through revocation, database reset, or session cleanup.
 
-For MCP clients using OAuth-backed Streamable HTTP, the standards-based recovery signal is the `WWW-Authenticate` bearer challenge on `401 Unauthorized`. `mcp-kit` includes `resource_metadata`, `error="invalid_token"`, and `error_description` on invalid-token challenges, and publishes protected-resource metadata with `authorization_servers`, `bearer_methods_supported=["header"]`, `resource_name`, and `scopes_supported` when configured. Scope hints are reserved for `403 insufficient_scope` challenges, which a token without every `RequiredScopes` entry gets. Use `oauth.ProtectedResourceMetadataURLFor(resourceURL)` to keep the 401 challenge and discovery documents on the same RFC 9728 path, such as `/.well-known/oauth-protected-resource/mcp` for a `/mcp` resource. Some clients, including observed Codex/rmcp versions, still only refresh proactively from their local expiry timestamp and do not refresh/retry when the server returns `401 invalid_token`; lowering the access-token lifetime reduces that stale window but does not replace client-side 401 recovery.
+For MCP clients using OAuth-backed Streamable HTTP, the standards-based recovery signal is the `WWW-Authenticate` bearer challenge on `401 Unauthorized`. `mcp-kit` includes `resource_metadata`, `error="invalid_token"`, and `error_description` on invalid-token challenges, and publishes protected-resource metadata with `authorization_servers`, `bearer_methods_supported=["header"]`, `resource_name`, and `scopes_supported` when configured. Both `401` challenges and the `403 insufficient_scope` that a token without every `RequiredScopes` entry gets name those scopes in `scope`. Use `oauth.ProtectedResourceMetadataURLFor(resourceURL)` to keep the 401 challenge and discovery documents on the same RFC 9728 path, such as `/.well-known/oauth-protected-resource/mcp` for a `/mcp` resource. Some clients, including observed Codex/rmcp versions, still only refresh proactively from their local expiry timestamp and do not refresh/retry when the server returns `401 invalid_token`; lowering the access-token lifetime reduces that stale window but does not replace client-side 401 recovery.
 
 A used refresh token may be repeated for 30 seconds (`storage.RefreshTokenGracePeriod`), until a token issued for it is used. This keeps clients signed in when they refresh in parallel. Any later repeat revokes every token of that sign-in. The decision is made in your `storage.Store`, so all replicas agree.
 

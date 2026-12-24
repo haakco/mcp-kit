@@ -22,6 +22,15 @@ skills refuse their clients until they change one setting each.
   `mcpkit.New` returns `oauth.ErrExpectedAudienceRequired`; `oauth.Bearer` panics with it.
 - Confidential clients must use PKCE, as public clients already had to.
 - Consent pages cannot be framed, and `consent.PageData.RedirectHost` tells the user where approval sends them.
+- Client metadata documents are fetched only from public addresses. Shared address space (`100.64.0.0/10`), NAT64,
+  benchmarking and the other special-use ranges were reachable. The address is checked on the socket that connects, so
+  DNS rebinding cannot bypass it. `ClientIDMetadataConfig.AllowLoopback` still opens loopback, and nothing else, for
+  local development.
+- Client metadata fetches no longer follow redirects. An open redirect on a client's host could publish another party's
+  metadata under that client's identity.
+- `cliauth` follows the client rules of MCP 2026-07-28. It refuses metadata that names another issuer or does not
+  advertise PKCE, compares `iss` exactly, requires it when the server advertises it, and does not show an error that
+  came from another issuer.
 
 ### Fixed
 
@@ -42,7 +51,12 @@ skills refuse their clients until they change one setting each.
 - Errors that `mcpmw.Envelope` rewrites keep status `400`. They were sent with `200`.
 - Discovery works for an issuer with a path, such as `https://auth.example.com/tenant1`. All three well-known forms and
   the JWKS are served.
-- Metadata advertises `authorization_response_iss_parameter_supported`; the kit already sent `iss`.
+- Metadata advertises `authorization_response_iss_parameter_supported`; the kit already sent `iss`. An issuer
+  configured with a trailing slash is now sent without it, as discovery publishes it.
+- `401` challenges name the `RequiredScopes` in `scope`, and challenges from `RequireScope` and `RequireScopeForTarget`
+  carry `resource_metadata`, so clients know what to request and where.
+- `cliauth` tries every metadata location that MCP lists, registers as a `native` application, and sends the RFC 8707
+  `resource` when `Login.Resource` is set.
 - The kit's examples and `testkit` serve earlier MCP revisions again and stop a tool when the client closes the request.
 
 ### Changed
@@ -89,6 +103,9 @@ skills refuse their clients until they change one setting each.
     change is needed.
 11. List in `RequiredScopes` only what every request needs, such as `mcp.read`, not every scope the server supports.
 12. `oauth.ClientMetadataPolicy.DefaultScopes` is gone.
+13. Set `cliauth.LoginOptions.Resource`, or `Login.Resource`, to the MCP server URL. Test servers for `cliauth` must
+    publish `issuer` and `code_challenge_methods_supported`.
+14. If a client's metadata document answers with a redirect, use its final URL as the `client_id`.
 
 What each known consumer must change:
 
@@ -96,7 +113,7 @@ What each known consumer must change:
 |---|---|---|---|---|
 | custd | Not used | Not used | Not used | Step 7 on all three servers. The admin `/mcp` refuses earlier revisions on purpose; its refusal is now `400` with `-32022`. Take step 6 there to serve them |
 | vorrent | Not set, no change | **Must set `ExpectedAudience: resource` in `kitMCPHandler`.** It builds the server per request, so it starts without it but answers every MCP request with `500` | Own provider, already required | Steps 6 and 7 |
-| skills | **Must delete `cfg.Bearer.RequiredScopes = challengeScopes(...)` in `ConfigureKitServer`.** It lists every supported scope, so tokens with only `skills.read` would get `403`. Its tools check scopes themselves | Already set | Confidential clients must send PKCE | Steps 6 to 10. Its replay window of 5 minutes becomes 30 seconds |
+| skills | **Must delete `cfg.Bearer.RequiredScopes = challengeScopes(...)` in `ConfigureKitServer`.** It lists every supported scope, so tokens with only `skills.read` would get `403`. Its tools check scopes themselves | Already set | Confidential clients must send PKCE | Steps 6 to 10 and 13. Its replay window of 5 minutes becomes 30 seconds |
 | meridian | Not set, no change | Already set | Confidential clients must send PKCE | Steps 7, 8 and 10 |
 
 ## v0.7.0 - 2026-12-12
