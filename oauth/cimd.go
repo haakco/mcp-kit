@@ -30,8 +30,9 @@ type ClientIDMetadataConfig struct {
 	// SSRF protection, timeouts, and redirect policy.
 	HTTPClient *http.Client
 
-	// AllowLoopback permits plain-HTTP loopback client IDs for local
-	// development. Never enable it in production.
+	// AllowLoopback permits plain-HTTP client IDs on loopback for local
+	// development. Other special-use addresses stay blocked. Never enable it in
+	// production.
 	AllowLoopback bool
 
 	// CacheTTL bounds how long a document is reused. Defaults to

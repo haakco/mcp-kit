@@ -364,10 +364,8 @@ func TestClientIDMetadataHonoursCacheControlHeaders(t *testing.T) {
 	}
 }
 
-// TestClientIDMetadataTransportBlocksPrivateTargets proves the default fetch
-// client refuses loopback even when a document URL is shaped correctly, which
-// is the SSRF boundary an authorization server cannot rely on callers to
-// respect.
+// TestClientIDMetadataTransportBlocksPrivateTargets proves that a plain-HTTP
+// loopback client_id is refused without the development opt-in.
 func TestClientIDMetadataTransportBlocksPrivateTargets(t *testing.T) {
 	metadata := newMetadataServer(t)
 	fetcher := oauth.NewClientIDMetadataFetcher(
@@ -383,6 +381,27 @@ func TestClientIDMetadataTransportBlocksPrivateTargets(t *testing.T) {
 	}
 	if hits := metadata.hits.Load(); hits != 0 {
 		t.Fatalf("HTTP hits = %d, want 0", hits)
+	}
+}
+
+// TestClientIDMetadataFetchDoesNotFollowRedirects keeps an open redirect on a
+// client's host from publishing another party's metadata under its identity.
+func TestClientIDMetadataFetchDoesNotFollowRedirects(t *testing.T) {
+	var identity string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/client.json", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/elsewhere.json", http.StatusFound)
+	})
+	mux.HandleFunc("/elsewhere.json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"client_id":%q,"client_name":"x","redirect_uris":["http://127.0.0.1:8765/callback"]}`, identity)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	identity = server.URL + "/client.json"
+
+	fetcher := newTestFetcher(t, oauth.ClientIDMetadataConfig{}, nil)
+	if _, err := fetcher.ResolveClient(t.Context(), identity); err == nil {
+		t.Fatal("ResolveClient followed a redirect")
 	}
 }
 
