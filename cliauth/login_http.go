@@ -17,15 +17,27 @@ import (
 	"time"
 )
 
-func buildAuthorizeURL(endpoint, clientID, redirectURI, scope, state, challenge string) string { //nolint:revive // OAuth authorize has six required inputs.
+type authorizeParams struct {
+	clientID    string
+	redirectURI string
+	scope       string
+	state       string
+	challenge   string
+	resource    string
+}
+
+func buildAuthorizeURL(endpoint string, p authorizeParams) string {
 	q := url.Values{}
 	q.Set("response_type", "code")
-	q.Set("client_id", clientID)
-	q.Set("redirect_uri", redirectURI)
-	q.Set("scope", scope)
-	q.Set("state", state)
-	q.Set("code_challenge", challenge)
+	q.Set("client_id", p.clientID)
+	q.Set("redirect_uri", p.redirectURI)
+	q.Set("scope", p.scope)
+	q.Set("state", p.state)
+	q.Set("code_challenge", p.challenge)
 	q.Set("code_challenge_method", "S256")
+	if p.resource != "" {
+		q.Set("resource", p.resource)
+	}
 	return endpoint + "?" + q.Encode()
 }
 
@@ -72,26 +84,69 @@ func revokeToken(ctx context.Context, httpClient *http.Client, endpoint, clientI
 	return resp.Body.Close()
 }
 
-type loopbackCallbackResult struct {
-	code  string
-	err   error
+// expectedResponse is what an authorization response must match before anything
+// in it is trusted.
+type expectedResponse struct {
 	state string
-	iss   string
+	// issuer is compared exactly: MCP forbids normalizing it.
+	issuer string
+	// issuerRequired is set when the server advertises the RFC 9207 `iss`.
+	issuerRequired bool
 }
 
-func startLoopbackCallback(listener net.Listener) (<-chan loopbackCallbackResult, *http.Server) {
+// authorizeError is a refusal that came from the expected issuer.
+type authorizeError struct {
+	code        string
+	description string
+}
+
+func (e *authorizeError) Error() string {
+	return fmt.Sprintf("authorize error: %s: %s", e.code, e.description)
+}
+
+// code returns the authorization code of a valid response. It checks the state
+// and issuer before it reads an error, because an error from another issuer
+// must not be shown.
+func (e expectedResponse) code(q url.Values) (string, error) {
+	if q.Get("state") != e.state {
+		return "", errors.New("authorization response state mismatch")
+	}
+	iss := q.Get("iss")
+	if iss == "" && e.issuerRequired {
+		return "", errors.New("authorization response has no issuer, but the server says it sends one")
+	}
+	if iss != "" && iss != e.issuer {
+		return "", fmt.Errorf("authorization response issuer mismatch: got %q want %q", iss, e.issuer)
+	}
+	if errCode := q.Get("error"); errCode != "" {
+		return "", &authorizeError{code: errCode, description: q.Get("error_description")}
+	}
+	code := q.Get("code")
+	if code == "" {
+		return "", errors.New("authorization response has no code")
+	}
+	return code, nil
+}
+
+type loopbackCallbackResult struct {
+	code string
+	err  error
+}
+
+func startLoopbackCallback(listener net.Listener, expected expectedResponse) (<-chan loopbackCallbackResult, *http.Server) {
 	resCh := make(chan loopbackCallbackResult, 1)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		if errCode := q.Get("error"); errCode != "" {
-			desc := q.Get("error_description")
-			_, _ = fmt.Fprint(w, callbackErrorPage(errCode, desc))
-			resCh <- loopbackCallbackResult{err: fmt.Errorf("authorize error: %s: %s", errCode, desc)}
-			return
+		code, err := expected.code(r.URL.Query())
+		page := callbackSuccessPage
+		if err != nil {
+			page = callbackErrorPage("invalid_response", "The response did not come from the expected server.")
+			if refused, ok := errors.AsType[*authorizeError](err); ok {
+				page = callbackErrorPage(refused.code, refused.description)
+			}
 		}
-		_, _ = fmt.Fprint(w, callbackSuccessPage)
-		resCh <- loopbackCallbackResult{code: q.Get("code"), state: q.Get("state"), iss: q.Get("iss")}
+		_, _ = fmt.Fprint(w, page)
+		resCh <- loopbackCallbackResult{code: code, err: err}
 	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
@@ -102,34 +157,23 @@ func startLoopbackCallback(listener net.Listener) (<-chan loopbackCallbackResult
 	return resCh, srv
 }
 
-func readPastedRedirect(in io.Reader, expectedState string) (code string, iss string, err error) {
+func readPastedRedirect(in io.Reader, expected expectedResponse) (string, error) {
 	scanner := bufio.NewScanner(in)
 	if !scanner.Scan() {
 		if err := scanner.Err(); err != nil {
-			return "", "", fmt.Errorf("read paste: %w", err)
+			return "", fmt.Errorf("read paste: %w", err)
 		}
-		return "", "", errors.New("no input received")
+		return "", errors.New("no input received")
 	}
 	pasted := strings.TrimSpace(scanner.Text())
 	if pasted == "" {
-		return "", "", errors.New("pasted URL is empty")
+		return "", errors.New("pasted URL is empty")
 	}
 	parsed, err := url.Parse(pasted)
 	if err != nil {
-		return "", "", fmt.Errorf("parse pasted URL: %w", err)
+		return "", fmt.Errorf("parse pasted URL: %w", err)
 	}
-	q := parsed.Query()
-	if errCode := q.Get("error"); errCode != "" {
-		return "", "", fmt.Errorf("authorize error: %s: %s", errCode, q.Get("error_description"))
-	}
-	if got := q.Get("state"); got != expectedState {
-		return "", "", fmt.Errorf("state mismatch: got %q want %q", got, expectedState)
-	}
-	code = q.Get("code")
-	if code == "" {
-		return "", "", errors.New("pasted URL has no ?code parameter")
-	}
-	return code, q.Get("iss"), nil
+	return expected.code(parsed.Query())
 }
 
 // CallbackPort returns a TCP port from addr when available.

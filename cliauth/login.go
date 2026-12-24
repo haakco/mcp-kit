@@ -18,7 +18,10 @@ const defaultScope = "mcp.read"
 
 // LoginOptions configures a CLI OAuth helper.
 type LoginOptions struct {
-	Issuer     string
+	Issuer string
+	// Resource is the URL of the MCP server the token is for, as its protected
+	// resource metadata names it. MCP requires clients to send it.
+	Resource   string
 	CredPath   string
 	Store      *CredStore
 	HTTPClient *http.Client
@@ -53,6 +56,7 @@ func NewLogin(opts LoginOptions) (*Login, error) {
 	}
 	return &Login{
 		Issuer:     strings.TrimRight(opts.Issuer, "/"),
+		Resource:   opts.Resource,
 		Store:      store,
 		HTTPClient: opts.HTTPClient,
 		OpenURL:    opts.OpenURL,
@@ -62,11 +66,15 @@ func NewLogin(opts LoginOptions) (*Login, error) {
 
 // Login orchestrates the OAuth/PKCE flow against an MCP server.
 type Login struct {
-	Issuer     string
+	Issuer string
+	// Resource is the MCP server URL; see LoginOptions.Resource.
+	Resource   string
 	Store      *CredStore
 	HTTPClient *http.Client
 	OpenURL    func(url string) error
 	Endpoints  Endpoints
+
+	discovered *serverMetadata
 }
 
 // LoopbackOptions configures the auto-browser PKCE loopback flow.
@@ -112,19 +120,16 @@ func (l *Login) openURL(u string) error {
 }
 
 func (l *Login) endpoints(ctx context.Context) (Endpoints, error) {
-	if l.Endpoints.complete() {
-		if err := l.Endpoints.validate(l.Issuer); err != nil {
+	if !l.Endpoints.complete() {
+		discovered, err := discoverMetadata(ctx, l.httpClient(), l.Issuer)
+		if err != nil {
 			return Endpoints{}, err
 		}
-		return l.Endpoints, nil
-	}
-	discovered, err := discoverEndpoints(ctx, l.httpClient(), l.Issuer)
-	if err != nil {
-		return Endpoints{}, err
-	}
-	l.Endpoints = l.Endpoints.merge(discovered)
-	if !l.Endpoints.complete() {
-		return Endpoints{}, errors.New("issuer metadata missing required OAuth endpoints")
+		l.discovered = &discovered
+		l.Endpoints = l.Endpoints.merge(discovered.endpoints())
+		if !l.Endpoints.complete() {
+			return Endpoints{}, errors.New("issuer metadata missing required OAuth endpoints")
+		}
 	}
 	if err := l.Endpoints.validate(l.Issuer); err != nil {
 		return Endpoints{}, err
@@ -146,7 +151,7 @@ func (l *Login) RunLoopback(ctx context.Context, opts LoopbackOptions) error {
 	if err != nil {
 		return err
 	}
-	resCh, srv := startLoopbackCallback(listener)
+	resCh, srv := startLoopbackCallback(listener, authRequest.Expected)
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
@@ -162,16 +167,12 @@ func (l *Login) RunLoopback(ctx context.Context, opts LoopbackOptions) error {
 		if r.err != nil {
 			return r.err
 		}
-		if r.state != authRequest.State {
-			return fmt.Errorf("state mismatch: got %q want %q", r.state, authRequest.State)
-		}
 		return l.exchangeAndSave(ctx, exchangeParams{
 			ClientID:    authRequest.ClientID,
 			RedirectURI: authRequest.RedirectURI,
 			Code:        r.code,
 			Verifier:    authRequest.Verifier,
 			Scope:       scope,
-			Issuer:      r.iss,
 		})
 	}
 }
@@ -198,7 +199,7 @@ func (l *Login) RunPasteRedirect(ctx context.Context, opts PasteOptions) error {
 	}
 	_ = l.openURL(authRequest.URL) //nolint:errcheck // courtesy browser open; paste flow remains usable on failure
 
-	code, iss, err := readPastedRedirect(opts.In, authRequest.State)
+	code, err := readPastedRedirect(opts.In, authRequest.Expected)
 	if err != nil {
 		return err
 	}
@@ -208,14 +209,13 @@ func (l *Login) RunPasteRedirect(ctx context.Context, opts PasteOptions) error {
 		Code:        code,
 		Verifier:    authRequest.Verifier,
 		Scope:       scope,
-		Issuer:      iss,
 	})
 }
 
 type authRequest struct {
 	ClientID    string
 	RedirectURI string
-	State       string
+	Expected    expectedResponse
 	URL         string
 	Verifier    string
 }
@@ -238,12 +238,19 @@ func (l *Login) prepareAuthRequest(ctx context.Context, port int, scope string) 
 	if err != nil {
 		return nil, err
 	}
+	expected := expectedResponse{state: state, issuer: l.Issuer}
+	if l.discovered != nil {
+		expected.issuer = l.discovered.Issuer
+		expected.issuerRequired = l.discovered.IssuerParameterSupported
+	}
 	return &authRequest{
 		ClientID:    clientID,
 		RedirectURI: redirectURI,
-		State:       state,
-		URL:         buildAuthorizeURL(endpoints.Authorization, clientID, redirectURI, scope, state, pkce.Challenge),
-		Verifier:    pkce.Verifier,
+		Expected:    expected,
+		URL: buildAuthorizeURL(endpoints.Authorization, authorizeParams{
+			clientID: clientID, redirectURI: redirectURI, scope: scope, state: state, challenge: pkce.Challenge, resource: l.Resource,
+		}),
+		Verifier: pkce.Verifier,
 	}, nil
 }
 
@@ -316,6 +323,7 @@ func (l *Login) ensureRegistered(ctx context.Context, endpoints Endpoints, redir
 	body, err := json.Marshal(map[string]any{
 		"redirect_uris":              []string{redirectURI},
 		"client_name":                "mcp-kit CLI",
+		"application_type":           "native",
 		"grant_types":                []string{"authorization_code", "refresh_token"},
 		"response_types":             []string{"code"},
 		"token_endpoint_auth_method": "none",
@@ -377,33 +385,9 @@ type exchangeParams struct {
 	Code        string
 	Verifier    string
 	Scope       string
-	// Issuer is the RFC 9207 `iss` value from the authorization response. It is
-	// empty when the authorization server does not send one.
-	Issuer string
-}
-
-// validateAuthorizeIssuer enforces RFC 9207 issuer identification before the
-// authorization code is redeemed.
-//
-// An authorization server that omits `iss` is accepted for compatibility with
-// issuers that predate RFC 9207; the code is still bound to the token endpoint
-// the client discovered from the issuer. When `iss` is present it must name the
-// issuer the flow started with, otherwise the code may have been issued by a
-// different authorization server than the one the client trusts.
-func (l *Login) validateAuthorizeIssuer(iss string) error {
-	if iss == "" {
-		return nil
-	}
-	if strings.TrimRight(strings.TrimSpace(iss), "/") != l.Issuer {
-		return fmt.Errorf("authorization response issuer mismatch: got %q want %q", iss, l.Issuer)
-	}
-	return nil
 }
 
 func (l *Login) exchangeAndSave(ctx context.Context, p exchangeParams) error {
-	if err := l.validateAuthorizeIssuer(p.Issuer); err != nil {
-		return err
-	}
 	host, err := HostFromIssuer(l.Issuer)
 	if err != nil {
 		return err
@@ -414,6 +398,7 @@ func (l *Login) exchangeAndSave(ctx context.Context, p exchangeParams) error {
 	form.Set("redirect_uri", p.RedirectURI)
 	form.Set("client_id", p.ClientID)
 	form.Set("code_verifier", p.Verifier)
+	l.setResource(form)
 
 	endpoints, err := l.endpoints(ctx)
 	if err != nil {
@@ -442,6 +427,7 @@ func (l *Login) refresh(ctx context.Context, endpoints Endpoints, host string, c
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", creds.RefreshToken)
 	form.Set("client_id", creds.ClientID)
+	l.setResource(form)
 	tok, err := postToken(ctx, l.httpClient(), endpoints.Token, form)
 	if err != nil {
 		return nil, err
@@ -457,6 +443,13 @@ func (l *Login) refresh(ctx context.Context, endpoints Endpoints, host string, c
 		return nil, err
 	}
 	return tok, nil
+}
+
+// setResource adds the RFC 8707 resource indicator.
+func (l *Login) setResource(form url.Values) {
+	if l.Resource != "" {
+		form.Set("resource", l.Resource)
+	}
 }
 
 func normalizeScope(scope string) string {

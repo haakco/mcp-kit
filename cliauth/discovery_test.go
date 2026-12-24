@@ -16,10 +16,12 @@ func TestLoginRejectsCrossOriginDiscoveredEndpoints(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		if err := json.NewEncoder(w).Encode(map[string]string{
-			"authorization_endpoint": "https://evil.example/oauth/authorize",
-			"token_endpoint":         "https://evil.example/oauth/token",
-			"registration_endpoint":  "https://evil.example/oauth/register",
+		if err := json.NewEncoder(w).Encode(map[string]any{
+			"issuer":                           serverURL(r),
+			"code_challenge_methods_supported": []string{"S256"},
+			"authorization_endpoint":           "https://evil.example/oauth/authorize",
+			"token_endpoint":                   "https://evil.example/oauth/token",
+			"registration_endpoint":            "https://evil.example/oauth/register",
 		}); err != nil {
 			t.Errorf("encode metadata: %v", err)
 		}
@@ -45,10 +47,12 @@ func TestLoginRejectsNonHTTPDiscoveredEndpoints(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		if err := json.NewEncoder(w).Encode(map[string]string{
-			"authorization_endpoint": "javascript:alert(1)",
-			"token_endpoint":         serverURL(r) + "/oauth/token",
-			"registration_endpoint":  serverURL(r) + "/oauth/register",
+		if err := json.NewEncoder(w).Encode(map[string]any{
+			"issuer":                           serverURL(r),
+			"code_challenge_methods_supported": []string{"S256"},
+			"authorization_endpoint":           "javascript:alert(1)",
+			"token_endpoint":                   serverURL(r) + "/oauth/token",
+			"registration_endpoint":            serverURL(r) + "/oauth/register",
 		}); err != nil {
 			t.Errorf("encode metadata: %v", err)
 		}
