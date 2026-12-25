@@ -55,9 +55,8 @@ for the reply to arrive on. A handler that tries is rejected immediately.
 
 If you need input from the client mid-tool-call, that is **Multi Round-Trip Requests** (MRTR): the handler returns a
 result with `resultType: "input_required"` plus the requests it needs, and the client re-issues the call with the
-answers. MRTR is a consumer feature — the kit does not implement it, and its own
-tools do not return `input-required`. If a consumer adopts MRTR, keep it in the tool handler and its request state; the kit's middleware
-does not need to know.
+answers. MRTR is a consumer feature — the kit does not implement it, and its own tools do not return `input-required`.
+If a consumer adopts MRTR, keep it in the tool handler and its request state; the kit's middleware does not need to know.
 
 ## Middleware still applies
 
