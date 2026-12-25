@@ -13,14 +13,24 @@ import (
 // removed takes the place of a value under a secret name in a free-form part of an answer.
 const removed = "[removed]"
 
-// secretWords are words that name a secret wherever they stand in a field name.
-var secretWords = []string{
-	"password", "passwords", "passwd", "passphrase", "secret", "secrets", "credential", "credentials", "authorization",
-	"cookie", "cookies", "bearer", "jwt", "otp", "totp", "dsn", "apikey", "apikeys", "privatekey", "accesskey",
+// secretParts name a secret wherever they stand, also inside a longer word such as PGPASSWORD, and when they are written
+// as two words, such as api_key.
+var secretParts = []string{
+	"password", "passwd", "passphrase", "secret", "credential", "authorization", "cookie", "bearer", "jwt", "token",
+	"apikey", "privatekey", "accesskey", "signingkey", "encryptionkey", "masterkey", "sessionkey",
 }
 
-// secretKeys are words that make a secret of a key that follows them.
-var secretKeys = []string{"api", "private", "access", "signing", "encryption", "master", "session"}
+// secretWords name a secret only as a whole word, and secretEndings also at the end of a longer one, such as SMTPPASS.
+var (
+	secretWords   = []string{"otp", "totp"}
+	secretEndings = []string{"dsn", "pwd", "pass"}
+)
+
+// harmlessWords only look like a secret. A pass on its own is more often a test that passed.
+var harmlessWords = []string{
+	"tokenize", "tokenized", "tokenizer", "tokenization", "secretary", "secretariat",
+	"pass", "bypass", "compass", "encompass", "overpass", "surpass", "trespass", "underpass",
+}
 
 // harmlessEndings turn the name of a secret into the name of something about it, such as passwordUpdatedAt.
 var harmlessEndings = []string{"id", "ids", "uuid", "uuids", "name", "names", "count", "at", "type", "types", "status", "limit"}
@@ -42,23 +52,36 @@ func SecretName(name string) bool {
 		return false
 	}
 	for i, part := range parts {
-		if slices.Contains(secretWords, part) || strings.HasSuffix(part, "token") || strings.HasSuffix(part, "tokens") {
-			return true
-		}
-		if i > 0 && (part == "key" || part == "keys") && slices.Contains(secretKeys, parts[i-1]) {
+		if isSecretWord(part) || i > 0 && isSecretPair(parts[i-1], part) {
 			return true
 		}
 	}
 	return false
 }
 
-// nameWords cuts clientSecret, client_secret and Client-Secret into the same words.
+func isSecretWord(word string) bool {
+	if slices.Contains(harmlessWords, word) {
+		return false
+	}
+	return slices.Contains(secretWords, word) ||
+		slices.ContainsFunc(secretParts, func(part string) bool { return strings.Contains(word, part) }) ||
+		slices.ContainsFunc(secretEndings, func(ending string) bool { return strings.HasSuffix(word, ending) })
+}
+
+// isSecretPair knows a secret in two words, such as api_key, pass_word and smtp_pass.
+func isSecretPair(first, second string) bool {
+	return second == "pass" || slices.Contains(secretParts, strings.TrimSuffix(first+second, "s"))
+}
+
+// nameWords cuts clientSecret, client_secret, Client-Secret and clientSecret2 into the same words.
 func nameWords(name string) []string {
 	isBreak := func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }
 	var parts []string
 	for word := range strings.FieldsFuncSeq(name, isBreak) {
 		for _, part := range nameparts.Split(word) {
-			parts = append(parts, strings.ToLower(part))
+			if part = strings.TrimRightFunc(part, unicode.IsDigit); part != "" {
+				parts = append(parts, strings.ToLower(part))
+			}
 		}
 	}
 	return parts

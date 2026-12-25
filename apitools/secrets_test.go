@@ -16,6 +16,7 @@ func TestASecretInTheArgumentsIsRefusedAndNotRepeated(t *testing.T) {
 		"name in free map": {ToolWrite, `{"operation": "orders-create", "mode": "confirm", "body": {"item": "tea", "extra": {"a": [{"api_key": "` + marker + `"}]}}}`, "body.extra.a[].api_key"},
 		"undeclared field": {ToolWrite, `{"operation": "orders-create", "mode": "confirm", "body": {"clientSecret": "` + marker + `"}}`, "body.clientSecret"},
 		"header":           {ToolRead, `{"operation": "orders-list", "headers": {"Authorization": "` + marker + `"}}`, "header.authorization"},
+		"joined name":      {ToolWrite, `{"operation": "orders-create", "mode": "confirm", "body": {"item": "tea", "extra": {"PGPASSWORD": "` + marker + `"}}}`, "body.extra.PGPASSWORD"},
 		"query":            {ToolRead, `{"operation": "orders-list", "query": {"access_token": "` + marker + `"}}`, "query.access_token"},
 		"value":            {ToolWrite, `{"operation": "orders-create", "mode": "confirm", "body": {"item": "` + jwt + `"}}`, "body.item"},
 		"name is a secret": {ToolWrite, `{"operation": "orders-create", "mode": "confirm", "body": {"item": "tea", "` + jwt + `": 1}}`, "body"},
@@ -46,12 +47,12 @@ func TestAnswersShowDeclaredFieldsOnly(t *testing.T) {
 		"id": "o1", "hook": "https://hook.example/x", "surprise": 1,
 		"customer": {"name": "Bo", "accessToken": "t1", "tokenLimit": 5},
 		"labels": {"color": "red", "apiKey": "t2"},
-		"details": {"size": "L", "deep": [{"client_secret": "t3", "hasPassword": true, "maxTokens": 10, "tokenId": "id"}]},
+		"details": {"size": "L", "deep": [{"client_secret": "t3", "hasPassword": true, "maxTokens": 10, "tokenId": "id", "PGPASSWORD": "t6", "apiKey2": "t7"}]},
 		"parts": [{"id": "p1", "hook": "https://hook.example/y", "customer": {"accessToken": "t4"}, "parts": [{"id": "p2", "customer": {"accessToken": "t5", "name": "Cy"}}]}]
 	}]}`)
 	var shown shownAnswer
 	s.call(t, ToolRead, `{"operation": "orders-list"}`, &shown)
-	const want = `{"orders":[{"customer":{"name":"Bo","tokenLimit":5},"details":{"deep":[{"client_secret":"[removed]","hasPassword":true,` +
+	const want = `{"orders":[{"customer":{"name":"Bo","tokenLimit":5},"details":{"deep":[{"PGPASSWORD":"[removed]","apiKey2":"[removed]","client_secret":"[removed]","hasPassword":true,` +
 		`"maxTokens":10,"tokenId":"id"}],"size":"L"},"id":"o1","labels":{"apiKey":"[removed]","color":"red"},` +
 		`"parts":[{"customer":{},"id":"p1","parts":[{"customer":{"name":"Cy"},"id":"p2"}]}]}],"total":1}`
 	if answer, _ := json.Marshal(shown.Answer); string(answer) != want {
@@ -86,6 +87,8 @@ func TestSecretNames(t *testing.T) {
 	for _, name := range []string{
 		"password", "newPassword", "client_secret", "clientSecret", "API-Key", "apiKey", "accessToken", "accesstoken", "refresh_tokens",
 		"Authorization", "Set-Cookie", "signingKeys", "privateKeyPem", "totpCode", "databaseDSN", "credentials", "HTTPBearer",
+		"PGPASSWORD", "clientsecret", "password2", "apiKey2", "DB_PASSWORD", "dbpassword", "secretkey", "SECRETKEY", "webhookSecret1", "authToken2",
+		"SMTPPASS", "smtp_pass", "MYSQL_PWD", "dbpwd", "PassWord", "api_key_2", "APIKEY2", "AWSSECRETACCESSKEY", "tokenvalue", "databasedsn", "accesskeys",
 	} {
 		if !SecretName(name) {
 			t.Errorf("%s was not taken for a secret", name)
@@ -93,6 +96,7 @@ func TestSecretNames(t *testing.T) {
 	}
 	for _, name := range []string{
 		"id", "key", "publicKey", "idempotencyKey", "tokenId", "secretName", "passwordUpdatedAt", "credentialIds", "monkey", "tokenizer", "",
+		"pass", "bypass", "compass", "boarding", "keyword", "sessionKeyword", "tokenId2", "secretary", "tokenization", "2",
 	} {
 		if SecretName(name) {
 			t.Errorf("%s was taken for a secret", name)
