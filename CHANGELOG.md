@@ -4,7 +4,7 @@ All notable changes to `mcp-kit` are documented here.
 
 The module is pre-1.0. Breaking API changes are allowed between minor versions and must include migration notes.
 
-## v0.10.0 - unreleased
+## v0.10.0 - 2026-12-25
 
 A server with a large API can offer it through four tools instead of one tool for each operation. Nothing else changes,
 and nothing existing has to be migrated.

@@ -59,7 +59,7 @@ func writeDefinition() *mcp.Tool {
     "mode": {"type": "string", "enum": ["dry-run", "confirm"], "description": "dry-run sends nothing. confirm makes the change."},`+
 			callProperties+`,
     "text": {"type": "string", "description": "A body that is not JSON, or a file, as text."},
-    "base64": {"type": "string", "description": "The same as base64."},
+    "base64": {"type": "string", "description": "The same body or file, encoded as base64. Give this or text."},
     "contentType": {"type": "string", "description": "The type of text or base64."}
 }}`, false)
 }
