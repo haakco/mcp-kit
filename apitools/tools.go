@@ -165,13 +165,12 @@ func (t *toolset) read(ctx context.Context, access *Access, raw json.RawMessage)
 	if refusal := refusedBy(reply); refusal != nil {
 		return nil, refusal
 	}
-	return answered(known.show(t.catalogue.schemas, reply, &view{picks: picked, position: given.Position, limit: given.MaxBytes}))
-}
-
-// answered keeps a nil refusal from becoming an error that is not nil.
-func answered(shown *shownAnswer, refusal *Refusal) (any, error) {
+	shown, refusal := known.show(t.catalogue.schemas, reply, &view{picks: picked, position: given.Position, limit: given.MaxBytes})
 	if refusal != nil {
 		return nil, refusal
+	}
+	if shown.More == nil {
+		shown.NextPage = reply.NextPage
 	}
 	return shown, nil
 }

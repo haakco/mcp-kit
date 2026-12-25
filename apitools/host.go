@@ -94,6 +94,8 @@ type Reply struct {
 	// IsCut is set when the Host stopped reading at MaxReplyBytes.
 	IsCut     bool
 	RequestID string
+	// NextPage is the API's own cursor when it is not in the body, such as in a header. It is shown after the last row.
+	NextPage string
 	// Refusal is the API's own explanation, if the Host understands it. Without it a refusal shows the status only.
 	Refusal *Refusal
 }

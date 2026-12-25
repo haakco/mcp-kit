@@ -41,6 +41,8 @@ type shownAnswer struct {
 	Undeclared int          `json:"undeclaredFields,omitempty"`
 	Skipped    []skippedRow `json:"skippedRows,omitempty"`
 	More       *moreRows    `json:"more,omitempty"`
+	// NextPage is the cursor that came outside the body. Every row of this page is shown before it.
+	NextPage string `json:"nextPage,omitempty"`
 }
 
 // skippedRow is a row that is larger than the whole limit.

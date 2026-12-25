@@ -216,3 +216,20 @@ func TestAnswersThatCannotBeShown(t *testing.T) {
 	s.reply = &Reply{Status: 200, ContentType: "text/csv", Body: []byte("id\n1\n")}
 	s.refused(t, ToolRead, `{"operation": "orders-list", "fields": ["id"]}`, CategoryInvalid)
 }
+
+func TestANextPageOutsideTheBodyComesAfterTheLastRow(t *testing.T) {
+	s := openShop(t, shopHost())
+	s.reply = &Reply{
+		Status: 200, ContentType: "text/csv", NextPage: "p2",
+		Body: []byte("id,name\n1," + strings.Repeat("a", 700) + "\n2," + strings.Repeat("b", 700) + "\n"),
+	}
+	var first, last shownAnswer
+	s.call(t, ToolRead, `{"operation": "orders-export", "maxBytes": 1024}`, &first)
+	if first.More == nil || first.NextPage != "" {
+		t.Fatalf("the first part names the next page before every row was shown: %+v", first)
+	}
+	s.call(t, ToolRead, `{"operation": "orders-export", "maxBytes": 1024, "position": "`+first.More.Position+`"}`, &last)
+	if last.More != nil || last.NextPage != "p2" {
+		t.Fatalf("the last part = %+v, want the next page p2", last)
+	}
+}
