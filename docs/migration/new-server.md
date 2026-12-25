@@ -8,7 +8,7 @@ There are no sessions. Clients on earlier revisions, which open with `initialize
 ## 1. Add the dependency
 
 ```bash
-go get github.com/haakco/mcp-kit@v0.9.0
+go get github.com/haakco/mcp-kit@v0.10.0
 go get github.com/modelcontextprotocol/go-sdk@v1.9.1
 ```
 
@@ -36,6 +36,9 @@ sdkServer := mcp.NewServer(
 )
 mcp.AddTool(sdkServer, &mcp.Tool{Name: "hello_world", Description: "Greet."}, handleHello)
 ```
+
+If your server fronts an API with more than about thirty operations, do not write a tool for each. Register the four
+tools of `apitools` over a generated catalogue: see [A whole API behind four tools](../recipes/api-tools.md).
 
 Only override the cache policy for a result you can prove is identical and safe for every caller. `public` on an
 authenticated list method leaks one user's view to another.
@@ -222,4 +225,4 @@ See [conformance](../conformance.md) for what the suite covers and why the basel
 
 DPoP, token exchange, mTLS, tasks, and MCP Apps are not implemented and not planned without a concrete consumer need.
 Roots, sampling, and logging are deprecated by 2026-07-28; the kit does not advertise them. Multi Round-Trip Requests
-are a consumer feature — the kit has no tools to return `input-required` from.
+are a consumer feature — the kit's own tools do not return `input-required`; `apitools` sends people to an approval page.

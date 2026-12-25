@@ -4,6 +4,26 @@ All notable changes to `mcp-kit` are documented here.
 
 The module is pre-1.0. Breaking API changes are allowed between minor versions and must include migration notes.
 
+## v0.10.0 - unreleased
+
+A server with a large API can offer it through four tools instead of one tool for each operation. Nothing else changes,
+and nothing existing has to be migrated.
+
+### Added
+
+- `apitools`: `whoami`, `api_search`, `api_read` and `api_write` over a catalogue of your operations. It checks arguments
+  against the contract, shows a change before it is made, asks a person where the catalogue says so, refuses secrets in
+  arguments, hides them in answers, and cuts long answers so that every row comes once. You supply the catalogue and a
+  `Host`. See [A whole API behind four tools](docs/recipes/api-tools.md), which also has the steps for moving from one
+  tool for each operation.
+- `wordrank`: in-memory search over short texts, which `api_search` uses.
+- Two dependencies: `github.com/santhosh-tekuri/jsonschema/v6` (Apache-2.0) and `github.com/kljensen/snowball` (MIT). Only
+  programs that import the new packages link them.
+
+### Changed
+
+- `DESIGN.md`: the kit still ships no domain tools. It may ship general tools over a catalogue that you supply.
+
 ## v0.9.0 - 2026-12-24
 
 Dynamic client registration is gone. A client is now known by its metadata document or by a row that your server

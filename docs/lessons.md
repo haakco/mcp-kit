@@ -386,3 +386,11 @@ Surfaced in skills-mcp 2026-05-02: a planned `Server.callerIsAdmin` helper would
 If your feature work uncovers test files that were already broken (e.g. a missing `ConfigureKitServer` call from an upstream rename), fix them — that's the ownership rule. But land the fix in its own commit before the feature commit, not bundled inside it. Otherwise reviewers conflate the two scopes and `git revert` of the feature also reverts the unrelated test fix.
 
 Surfaced in skills-mcp 2026-04-30: `internal/server/api_test.go`, `auth_flow_test.go`, and `oidc/oauth_flow_test.go` test fixes were bundled into Task 1.8's search commit. The reviewer flagged the non-atomic boundary and tracked it as a process note for future PRs.
+
+### CG-04 - Validation errors can repeat the value
+
+JSON Schema libraries like to say `"hunter2" is not an integer`. In a tool that text goes back to the client, into its
+history and into logs. Build the message from the rule that was broken and never from the library's text, and look for
+secrets before anything else checks the arguments. `apitools` does both.
+
+Surfaced in mcp-kit 2026-12-25 while choosing a schema library for `apitools`.

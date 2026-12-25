@@ -17,6 +17,8 @@ A reusable Go library for building production-grade Model Context Protocol (MCP)
 - **Private-by-default cache policy** (`mcpkit.PrivateCache`) so authenticated results are never marked `public`
 - **Origin allowlist** with explicit loopback allowance for browser MCP clients
 - **OIDC / OAuth discovery endpoints** (`/.well-known/openid-configuration`, `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource`, path-specific protected-resource metadata, `/.well-known/jwks.json`)
+- **A whole API behind four tools** (`apitools`): search, read, change with a dry run, and approval by a person, over a
+  catalogue of your operations. See [the recipe](docs/recipes/api-tools.md)
 - **CLI auth helper** (`mcpkit/cliauth`) with browser-based PKCE flow for a client ID that the server knows, and issuer-scoped 0600 file-backed token cache
 - **Ent schema mixins** for OAuth tables (`oauth_client`, `oauth_signing_key`, `oauth_authorization_code`, `oauth_access_token`, `oauth_refresh_token`, `personal_access_token`)
 - **E2E test methodology** templates with phased dispatch runbook, evidence captures, and lessons-learned IDs
@@ -170,6 +172,7 @@ A used refresh token may be repeated for 30 seconds (`storage.RefreshTokenGraceP
 - [DESIGN.md](DESIGN.md) — full design rationale, package layout, public API
 - [docs/migration/new-server.md](docs/migration/new-server.md) — build a new 2026-07-28 server on the kit
 - [docs/recipes/stateless-http.md](docs/recipes/stateless-http.md) — stateless Streamable HTTP, and what it rules out
+- [docs/recipes/api-tools.md](docs/recipes/api-tools.md) — offer a large API through four tools instead of one tool per operation
 - [docs/conformance.md](docs/conformance.md) — the official conformance gate
 - [docs/migration/skills-mcp.md](docs/migration/skills-mcp.md) — migration notes from the donor Skills MCP server
 - [docs/migration/vorrent.md](docs/migration/vorrent.md) — migration notes from Vorrent's kit-backed closeout

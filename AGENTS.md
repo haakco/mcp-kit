@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repo is
 
-`mcp-kit` is a **reusable Go library** (module `github.com/haakco/mcp-kit`) for building Model Context Protocol (MCP) servers that consumers mount into their own Go services. It ships infrastructure — OAuth 2.1, key rotation, JSON-RPC envelope middleware, Origin allowlist, OIDC discovery, CLI auth, Ent schema mixins, a testkit — but **does not** ship domain tools, resources, prompts, user tables, RBAC, or audit storage. Three consumers drive the design: `skills-mcp`, `vorrent`, `meridian`.
+`mcp-kit` is a **reusable Go library** (module `github.com/haakco/mcp-kit`) for building Model Context Protocol (MCP) servers that consumers mount into their own Go services. It ships infrastructure — OAuth 2.1, key rotation, JSON-RPC envelope middleware, Origin allowlist, OIDC discovery, CLI auth, Ent schema mixins, a testkit, and four general tools over an API catalogue that the consumer supplies — but **does not** ship domain tools, resources, prompts, user tables, RBAC, or audit storage. Three consumers drive the design: `skills-mcp`, `vorrent`, `meridian`.
 
 Status is **pre-1.0**. Breaking changes between minor versions are allowed and must be documented in `CHANGELOG.md` with migration notes. Read [DESIGN.md](DESIGN.md) before changing public API.
 
@@ -53,7 +53,7 @@ cd entschema/_test && go run -mod=mod entgo.io/ent/cmd/ent generate ./schema
 
 The kit owns transport, OAuth, key rotation, and middleware. The consumer owns:
 
-- **Tools/resources/prompts** registered on a consumer-owned `mcp.Server` from `github.com/modelcontextprotocol/go-sdk`. The consumer passes the SDK's `http.Handler` into `mcpkit.New(...)`.
+- **Domain tools/resources/prompts** registered on a consumer-owned `mcp.Server` from `github.com/modelcontextprotocol/go-sdk`. The consumer passes the SDK's `http.Handler` into `mcpkit.New(...)`.
 - **User store** — implements `userstore.Store` over the consumer's existing user table.
 - **Audit emitter** — implements `audit.Emitter` over the consumer's audit pipeline.
 - **Authz service** — implements `authz.Service` over the consumer's RBAC (kit ships `authz.AlwaysAllow()` for tests only).
@@ -72,6 +72,8 @@ The kit owns transport, OAuth, key rotation, and middleware. The consumer owns:
 | `oauth/storage/` | Fosite storage adapter interface + in-memory impl. Consumers plug their DB in here. |
 | `oidc/` | `/.well-known/oauth-authorization-server`, `/openid-configuration`, `/oauth-protected-resource`, `/jwks.json` handlers. |
 | `mcpmw/` | Standalone middleware: `Origin`, `Envelope` (JSON-RPC error rewriter for the SDK's plain-text protocol errors). |
+| `apitools/` | `whoami`, `api_search`, `api_read` and `api_write` over a consumer's catalogue of API operations. Checks, secrets, approvals, cutting. No domain knowledge. |
+| `wordrank/` | In-memory search over short texts. `testdata/recipe.json` is also run by a PostgreSQL implementation outside this repo: a change there has to be made on both sides. |
 | `cliauth/` | CLI helper: PKCE + browser launch + loopback redirect listener + 0600 file-backed cred store. |
 | `entschema/` | Opt-in Ent mixins for `oauth_client`, `oauth_signing_key`, `oauth_*_token`, `personal_access_token`. Composition-only; consumers add their own edges/timestamps. |
 | `audit/`, `authz/`, `userstore/` | **Interfaces only**, plus tiny test helpers (`audit.Discard()`, `authz.AlwaysAllow()`). The kit never owns these tables. |
@@ -102,4 +104,4 @@ PAT and OAuth bearer paths share the same context shape; `GetAuthSource(ctx)` di
 - **Don't depend on `mark3labs/mcp-go`.** The kit is on the official `github.com/modelcontextprotocol/go-sdk` SDK. `docs/migration/from-mark3labs.md` exists to move servers off mark3labs, not back to it.
 - **Don't ship login HTML or RBAC tables in the kit.** That decision is recorded in `DESIGN.md` (open question 2 + decision log entry 2026-05-01). Consumers render their own UI and own their own roles.
 - **Don't `git stash` or `git reset` while working in this repo.** Per `~/.claude/CLAUDE.md`, those are forbidden across the org and especially dangerous on a shared library.
-- **Don't add domain code (tools, resources, prompts, user models) to the kit.** It belongs in the consumer. If a pattern keeps recurring across consumers, document it as a recipe in `docs/recipes/` first; promote to code only after a third consumer needs it.
+- **Don't add domain code (tools, resources, prompts, user models) to the kit.** It belongs in the consumer. The general tools in `apitools` know no operation, permission, address or company, in tests and docs too. If a pattern keeps recurring across consumers, document it as a recipe in `docs/recipes/` first; promote to code only after a third consumer needs it.

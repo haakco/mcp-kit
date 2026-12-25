@@ -25,7 +25,9 @@ This is **only** for Go services. HaakCo also has Laravel-based MCP work — tha
 
 The kit deliberately does **not**:
 
-- **Ship tools, resources, or prompts.** Domain logic stays in the consumer.
+- **Ship domain tools, resources, or prompts.** Domain logic stays in the consumer. The kit may ship general tools over
+  a catalogue that the consumer supplies (`apitools`). The consumer still owns its operations, permissions, approval
+  storage, audit log and words.
 - **Provide a user table or password store.** Consumers authenticate browser consent and map OAuth subjects.
 - **Provide an authz/RBAC model.** Consumers enforce tool/resource authorization in their domain layer.
 - **Provide an audit-log table.** Consumers map kit and domain events into their own audit system.
@@ -116,6 +118,17 @@ mcp-kit/
 │   ├── personal_access_token.go
 │   └── README.md                       # How consumers compose mixins into their schemas
 │
+├── apitools/                           # Four general tools over a consumer's API
+│   ├── catalogue.go                    # Operation, Load(): the catalogue and its checks
+│   ├── host.go                         # Host: access, transport and approval, implemented by the consumer
+│   ├── tools.go                        # New(): whoami, api_search, api_read, api_write
+│   └── *_test.go
+│
+├── wordrank/                           # In-memory search over short texts
+│   ├── wordrank.go                     # New(), Rank()
+│   ├── testdata/recipe.json            # Cases that a PostgreSQL implementation runs too
+│   └── *_test.go
+│
 ├── audit/                              # Audit interface + redaction helpers
 │   ├── emitter.go                      # AuditEmitter interface
 │   └── *_test.go
@@ -137,6 +150,7 @@ mcp-kit/
     ├── cycle-methodology.md            # The phased E2E test cycle (universal, applies beyond Go)
     ├── lessons.md                      # TQ-01..03, OG-04..05, FP-01 — the whole catalog
     ├── dispatch-runbook-template.md    # Empty runbook with all phases stubbed
+    ├── recipes/                        # Patterns, such as api-tools.md
     └── migration/
         ├── skills-mcp.md               # Step-by-step migration
         ├── vorrent.md                  # Step-by-step migration
@@ -304,6 +318,25 @@ type Service interface {
 
 var ErrForbidden = errors.New("forbidden")
 ```
+
+### `apitools` — a whole API behind four tools
+
+```go
+catalogue, err := apitools.Load(generatedJSON) // names every problem in the catalogue
+tools, err := apitools.New(&apitools.Config{Catalogue: catalogue, Host: host, Guides: guides})
+
+type Host interface {
+    Access(ctx context.Context) (Access, error)                // who is calling, what they may see
+    Send(ctx context.Context, call *Call) (*Reply, error)      // credentials and transport
+    Approve(ctx context.Context, call *Call) (Decision, error) // the zero Decision refuses
+}
+```
+
+Everything is closed by default. A field that the contract lacks is neither sent nor shown, a field with a secret name
+needs a decision in the catalogue, and a call that asks is sent only after `Approved`. See
+[the recipe](docs/recipes/api-tools.md).
+
+`wordrank` ranks the operations. It has no knowledge of APIs, so a consumer can use it for other short texts.
 
 ### `mcpmw` — middleware as primitives
 
@@ -523,6 +556,7 @@ Net: meridian writes ~600 lines of glue + tool registration, gets the full OAuth
 | **v0.4.0** | vorrent migrated. Kit serves two consumers. Any drift between vorrent's needs and skills-mcp's needs is reconciled. | vorrent cycle 2 (real-client gates against kit binary) green. |
 | **v0.5.x** | Consent helpers, OAuth/PAT scope targeting, refresh-replay correlation, discovery and metadata hardening. | Consumer test suites green. |
 | **v0.6.0** | MCP 2026-07-28 migration: stateless Streamable HTTP, private-by-default caching, Client ID Metadata Documents, RFC 9207 `iss`, official conformance gate. Removes `mcpkit.Config.Implementation`/`Instructions`/`ErrNotImplemented`; requires Go 1.27 and SDK v1.8.0. | Kit green (unit, race, lint, vulncheck, conformance); `skills-mcp` proves the candidate commit in its real deployment before the tag. |
+| **v0.10.0** | `apitools` and `wordrank`. Additive. | Kit green; the first consumer proves the candidate commit before the tag. |
 | **v1.0.0** | Stable API. Deferred until the consumers have operated on the 2026-07-28 wire and Meridian has an owner and a checkout. | All consumers' test suites green; SemVer commitment from this point. |
 
 Pre-1.0 releases are **breaking-change permitted between minor versions** but every break is documented in CHANGELOG with migration notes.
@@ -572,3 +606,6 @@ The skills get the universal content. The kit gets the Go implementation. Larave
 | 2026-12-24 | Use the last good client metadata document for up to 24 hours while its host is failing | Clients are resolved on every token introspection, so an outage there signed users out. The cost is that a client withdrawn during an outage stays accepted until its host answers |
 | 2026-12-24 | Remove dynamic client registration; `cliauth` signs in with a configured client ID | MCP 2026-07-28 deprecates it in favour of metadata documents and clients created in advance. It let anyone write client rows. The cost is that clients which support neither need another way in, such as a personal access token |
 | 2026-12-24 | Client credentials grant, off unless the consumer supplies a user lookup | CI can sign in without a person through a standard grant. The client row is the only scope list, so there is one place to limit it, and requests for more are narrowed because the Go SDK asks for every advertised scope. The cost is that CI stores a long-lived secret |
+| 2026-12-25 | Ship four general tools over a catalogue that the consumer supplies | One tool for each operation cost a client the whole list before the first question. Argument checks, secrets, approvals and cutting are easy to get wrong and hold no domain knowledge. The consumer still owns operations and permissions. The cost is that a task takes one or two more small calls |
+| 2026-12-25 | Rank operations in memory with `wordrank`, and share its cases with a PostgreSQL implementation | A few thousand short texts need no database and no embeddings. Two implementations stay equal only if both run the same cases, so the numbers live in one file |
+| 2026-12-25 | `github.com/santhosh-tekuri/jsonschema/v6` (Apache-2.0) checks arguments, `github.com/kljensen/snowball` (MIT) finds word stems | Both are maintained. The SDK's schema library puts the wrong value into its errors, which could repeat a secret to the caller. The stemmer has no dependencies and equals PostgreSQL 18 on a list of 1.17 million word forms, after one correction in `wordrank` for words such as "added" |

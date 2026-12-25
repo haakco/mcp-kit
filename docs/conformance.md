@@ -91,7 +91,7 @@ CONFORMANCE_URL=http://127.0.0.1:9000 ./scripts/conformance/run.sh   # exit 1
 ## What the kit does not implement
 
 - **Multi Round-Trip Requests** (`input-required-result-*`). MRTR lets a tool handler ask the client for more input
-  mid-call. It is a consumer feature — a kit with no tools has nothing to return `input-required` for. The scenarios
+  mid-call. It is a consumer feature: the kit's own tools do not return `input-required`. The scenarios
   pass against the SDK reference server, which implements the diagnostic tools.
 - **Tasks** (`tasks-*`). A separate extension, not part of the 2026-07-28 requirement set.
 - **DPoP, token exchange, and mTLS.** Deferred; no verified consumer needs them, and the core revision does not
