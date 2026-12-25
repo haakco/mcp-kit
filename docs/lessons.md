@@ -367,6 +367,16 @@ When you need to make decisions like "is this caller authenticated at all?" or "
 
 Surfaced in skills-mcp 2026-05-02: the visibility filter took both `ctx` and `actor` and was tempted to use `actor.UserID == 0` as the dev-mode signal. That conflated "anonymous user" with "auth not configured". Splitting them — auth state on context, identity on the actor — kept each concern in its own channel.
 
+### AG-05 - Check a request in the one form in which it is sent
+
+A check is passed by a second way to write the same thing: a header in two spellings, a body field in other capital
+letters, `1.0` for `1`, an empty list, a deeper level of a schema that contains itself, or a form text that holds the
+form's own boundary. Bring the arguments into one form first, or refuse what has two, and only then compare, ask and
+send. Walk the body once for every rule, in the way the schema describes it, and not with one path per rule.
+
+Surfaced in mcp-kit 2026-12-25: a review of `apitools` sent undeclared fields and another account's value past the
+approval in each of these ways. `apitools/bypass_test.go` holds them.
+
 ## Code-Quality Gotchas
 
 ### CG-01 - Silent errors need a *concrete* reason, not "best-effort"
@@ -386,3 +396,11 @@ Surfaced in skills-mcp 2026-05-02: a planned `Server.callerIsAdmin` helper would
 If your feature work uncovers test files that were already broken (e.g. a missing `ConfigureKitServer` call from an upstream rename), fix them — that's the ownership rule. But land the fix in its own commit before the feature commit, not bundled inside it. Otherwise reviewers conflate the two scopes and `git revert` of the feature also reverts the unrelated test fix.
 
 Surfaced in skills-mcp 2026-04-30: `internal/server/api_test.go`, `auth_flow_test.go`, and `oidc/oauth_flow_test.go` test fixes were bundled into Task 1.8's search commit. The reviewer flagged the non-atomic boundary and tracked it as a process note for future PRs.
+
+### CG-04 - Validation errors can repeat the value
+
+JSON Schema libraries like to say `"hunter2" is not an integer`. In a tool that text goes back to the client, into its
+history and into logs. Build the message from the rule that was broken and never from the library's text, and look for
+secrets before anything else checks the arguments. `apitools` does both.
+
+Surfaced in mcp-kit 2026-12-25 while choosing a schema library for `apitools`.
