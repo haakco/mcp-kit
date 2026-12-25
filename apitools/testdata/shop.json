@@ -1,0 +1,115 @@
+{
+  "schemas": {
+    "Order": {
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": {"type": "string"},
+        "note": {"type": "string"},
+        "customer": {"$ref": "#/schemas/Customer"},
+        "labels": {"type": "object", "additionalProperties": {"type": "string"}},
+        "details": {"type": "object", "description": "Free-form."},
+        "parts": {"type": ["array", "null"], "items": {"$ref": "#/schemas/Order"}},
+        "hook": {"type": "string"}
+      }
+    },
+    "Customer": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "accessToken": {"type": "string"},
+        "tokenLimit": {"type": "integer"}
+      }
+    },
+    "NewOrder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shop", "item"],
+      "properties": {
+        "shop": {"type": "string"},
+        "item": {"type": "string", "minLength": 2},
+        "count": {"type": "integer", "minimum": 1},
+        "madeBy": {"type": "string"},
+        "password": {"type": "string"},
+        "lines": {"type": "array", "items": {"type": "object", "properties": {"shop": {"type": "string"}, "item": {"type": "string"}}}},
+        "extra": {"type": "object"}
+      }
+    }
+  },
+  "operations": [
+    {
+      "id": "orders-list", "service": "shop", "method": "GET", "path": "/shops/{shop}/orders", "area": "orders",
+      "summary": "List the orders of a shop", "effect": "read", "permission": "orders.read",
+      "purpose": "Shows what customers bought", "otherNames": ["sales", "purchases"], "whenToUse": "Someone asks what was sold",
+      "parameters": [
+        {"name": "shop", "in": "path", "required": true, "schema": {"type": "string"}},
+        {"name": "state", "in": "query", "schema": {"type": "string", "enum": ["open", "paid"]}},
+        {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 1000}},
+        {"name": "ids", "in": "query", "joined": true, "schema": {"type": "array", "items": {"type": "string"}}},
+        {"name": "tags", "in": "query", "schema": {"type": "array", "items": {"type": "string"}}},
+        {"name": "If-None-Match", "in": "header", "schema": {"type": "string"}}
+      ],
+      "presets": [{"field": "path.shop", "from": "shop"}],
+      "answer": {
+        "contentTypes": ["application/json"], "omit": ["*.accessToken", "orders[].hook"],
+        "schema": {"type": "object", "properties": {
+          "orders": {"type": ["array", "null"], "items": {"$ref": "#/schemas/Order"}},
+          "total": {"type": "integer"}, "nextCursor": {"type": "string"}
+        }}
+      }
+    },
+    {
+      "id": "orders-get", "service": "shop", "method": "GET", "path": "/orders/{orderId}", "area": "orders",
+      "summary": "Show one order", "effect": "read",
+      "parameters": [{"name": "orderId", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+      "answer": {"contentTypes": ["application/json"], "schema": {"$ref": "#/schemas/Order"}, "omit": ["*.accessToken"], "show": ["hook"]}
+    },
+    {
+      "id": "orders-export", "service": "shop", "method": "POST", "path": "/orders/export", "area": "orders",
+      "summary": "Export orders as a table or as lines", "effect": "read",
+      "body": {"contentTypes": ["application/json"], "schema": {"type": "object", "properties": {"year": {"type": "integer"}}}},
+      "answer": {"contentTypes": ["text/csv", "application/x-ndjson", "text/plain"], "omit": ["*.hook"]}
+    },
+    {
+      "id": "orders-create", "service": "shop", "method": "POST", "path": "/orders", "area": "orders",
+      "summary": "Place an order", "effect": "write", "permission": "orders.write",
+      "purpose": "Buys an item for a customer", "otherNames": ["purchase", "buy"], "whenToUse": "A customer wants something",
+      "parameters": [
+        {"name": "Idempotency-Key", "in": "header", "required": true, "schema": {"type": "string"}},
+        {"name": "allShops", "in": "query", "schema": {"type": "boolean"}}
+      ],
+      "body": {"required": true, "contentTypes": ["application/json"], "schema": {"$ref": "#/schemas/NewOrder"}},
+      "presets": [
+        {"field": "body.shop", "from": "shop"}, {"field": "body.lines[].shop", "from": "shop"}, {"field": "body.madeBy", "value": "assistant"}
+      ],
+      "inputOmit": ["body.password"],
+      "rules": [{"field": "query.allShops", "values": ["true"], "ask": "every shop", "scope": "platform"}],
+      "answer": {"contentTypes": ["application/json"], "schema": {"$ref": "#/schemas/Order"}, "omit": ["*.accessToken", "*.hook"]}
+    },
+    {
+      "id": "refunds-create", "service": "money", "method": "POST", "path": "/orders/{orderId}/refund", "area": "money",
+      "summary": "Give the money for an order back", "effect": "write", "ask": "money",
+      "parameters": [{"name": "orderId", "in": "path", "required": true, "schema": {"type": "string"}}]
+    },
+    {
+      "id": "logo-set", "service": "shop", "method": "PUT", "path": "/logo", "area": "looks",
+      "summary": "Change the logo", "effect": "write",
+      "body": {"required": true, "contentTypes": ["multipart/form-data"], "file": {"field": "logo", "name": "shop-logo"},
+        "schema": {"type": "object", "properties": {"alt": {"type": "string"}}}}
+    },
+    {
+      "id": "prices-import", "service": "shop", "method": "POST", "path": "/prices", "area": "money",
+      "summary": "Import a price list", "effect": "write",
+      "body": {"required": true, "contentTypes": ["text/csv", "text/plain"], "maxBytes": 300000}
+    },
+    {
+      "id": "keys-create", "service": "shop", "method": "POST", "path": "/keys", "area": "access",
+      "summary": "Make a key for a server", "effect": "write", "elsewhere": "Open Settings, then Keys."
+    },
+    {
+      "id": "shops-close", "service": "shop", "method": "DELETE", "path": "/shops/{shop}", "area": "platform",
+      "summary": "Close any shop for good", "effect": "write", "scope": "platform", "ask": "platform",
+      "parameters": [{"name": "shop", "in": "path", "required": true, "schema": {"type": "string"}}]
+    }
+  ]
+}

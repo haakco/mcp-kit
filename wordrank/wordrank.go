@@ -181,7 +181,7 @@ var stopWords = func() map[string]bool {
 	return set
 }()
 
-// postgresStopWords is PostgreSQL's english.stop, without the words that hold an apostrophe: words cuts those.
+// postgresStopWords is the list english.stop of PostgreSQL.
 const postgresStopWords = `i me my myself we our ours ourselves you your yours yourself yourselves he him his himself she
 her hers herself it its itself they them their theirs themselves what which who whom this that these those am is are was
 were be been being have has had having do does did doing a an the and but if or because as until while of at by for with

@@ -5,6 +5,8 @@ import (
 	"unicode"
 
 	"github.com/kljensen/snowball/english"
+
+	"github.com/haakco/mcp-kit/internal/nameparts"
 )
 
 // words cuts a text into words as they are compared, in lower case and without their endings. It drops those too common
@@ -20,31 +22,13 @@ func words(text string) []string {
 	isBreak := func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r) }
 	for name := range strings.FieldsFuncSeq(text, isBreak) {
 		add(name)
-		if parts := nameParts(name); len(parts) > 1 {
+		if parts := nameparts.Split(name); len(parts) > 1 {
 			for _, part := range parts {
 				add(part)
 			}
 		}
 	}
 	return found
-}
-
-// nameParts cuts a name where a capital letter starts a new word: "HTTPServer" gives "HTTP" and "Server".
-func nameParts(name string) []string {
-	letters := []rune(name)
-	var parts []string
-	start := 0
-	for i := 1; i < len(letters); i++ {
-		if !unicode.IsUpper(letters[i]) {
-			continue
-		}
-		endsAbbreviation := i+1 < len(letters) && unicode.IsLower(letters[i+1])
-		if !unicode.IsUpper(letters[i-1]) || endsAbbreviation {
-			parts = append(parts, string(letters[start:i]))
-			start = i
-		}
-	}
-	return append(parts, string(letters[start:]))
 }
 
 // stem removes the ending of an English word as PostgreSQL 18 does.
