@@ -10,6 +10,7 @@ require (
 	entgo.io/ent v0.14.6
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/google/uuid v1.6.0
+	github.com/kljensen/snowball v0.10.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	golang.org/x/crypto v0.62.0
 	golang.org/x/sync v0.25.0

@@ -1,0 +1,239 @@
+{
+  "about": "The ranking recipe as cases. A PostgreSQL implementation of the same recipe made the scores. Both sides run them, so a change to one side alone fails. Words are separated by spaces here, because each side cuts identifiers in its own way.",
+  "texts": [
+    {
+      "id": "loans-create",
+      "own": {
+        "strong": "loans create",
+        "normal": "Lend a book to a reader",
+        "weak": "reader book due date branch"
+      },
+      "summary": {
+        "strong": "Lends a book to a reader and sets when it is due. check out, borrow, issue",
+        "normal": "A reader stands at the desk with a book to take home"
+      }
+    },
+    {
+      "id": "loans-renew",
+      "own": {
+        "strong": "loans renew",
+        "normal": "Renew a loan",
+        "weak": "loan new due date times renewed"
+      },
+      "summary": {
+        "strong": "Gives a reader more time with a book. extend, prolong, longer",
+        "normal": "A reader has not finished a book before it is due"
+      }
+    },
+    {
+      "id": "loans-list",
+      "own": {
+        "strong": "loans list",
+        "normal": "List the loans of a reader",
+        "weak": "loans of one reader, with overdue loans first"
+      },
+      "summary": {
+        "strong": "Shows what a reader has at home. overdue, borrowed",
+        "normal": "Someone asks which books they still have to bring back"
+      }
+    },
+    {
+      "id": "returns-create",
+      "own": {
+        "strong": "returns create",
+        "normal": "Take a book back",
+        "weak": "book branch condition note"
+      },
+      "summary": {
+        "strong": "Records that a book came back and ends its loan. hand in, bring back, check in",
+        "normal": "A reader brings a book back to any branch"
+      }
+    },
+    {
+      "id": "fines-list",
+      "own": {
+        "strong": "fines list",
+        "normal": "List fines",
+        "weak": "fines of a reader, paid and unpaid"
+      },
+      "summary": {
+        "strong": "Shows what a reader owes. charges, debts, penalties",
+        "normal": "A reader asks why they must pay"
+      }
+    },
+    {
+      "id": "fines-waive",
+      "own": {
+        "strong": "fines waive",
+        "normal": "Waive a fine",
+        "weak": "fine reason"
+      },
+      "summary": {
+        "strong": "Lets a reader off a fine. forgive, cancel a charge",
+        "normal": "A fine was wrong, or the reader was ill"
+      }
+    },
+    {
+      "id": "holds-add",
+      "own": {
+        "strong": "holds add",
+        "normal": "Add a hold on a book",
+        "weak": "Adding a hold puts the reader in the queue. Added holds keep their place. book reader queue place"
+      },
+      "summary": {
+        "strong": "Keeps the next free copy of a book for a reader. reserve, queue, waiting list",
+        "normal": "All copies of a book are lent and a reader wants it next"
+      }
+    },
+    {
+      "id": "holds-cancel",
+      "own": {
+        "strong": "holds cancel",
+        "normal": "Cancel a hold",
+        "weak": "hold reason"
+      }
+    },
+    {
+      "id": "branches-hours",
+      "own": {
+        "strong": "branches hours",
+        "normal": "Change the opening hours of a branch",
+        "weak": "branch day opens closes"
+      },
+      "summary": {
+        "strong": "Sets when a branch is open. timetable, closed days, holidays",
+        "normal": "A branch opens later or shuts for a holiday"
+      }
+    },
+    {
+      "id": "readers-invite",
+      "own": {
+        "strong": "readers invite",
+        "normal": "Invite a reader by email",
+        "weak": "email name language branch"
+      },
+      "summary": {
+        "strong": "Sends a person a link to join the library. sign up, register, new member",
+        "normal": "Someone new wants to borrow books"
+      }
+    },
+    {
+      "id": "readers-block",
+      "own": {
+        "strong": "readers block",
+        "normal": "Block a reader",
+        "weak": "reader reason until"
+      },
+      "summary": {
+        "strong": "Stops a reader from borrowing. ban, suspend, exclude, lock out",
+        "normal": "A reader keeps losing books or will not pay"
+      }
+    },
+    {
+      "id": "reports-popular",
+      "own": {
+        "strong": "reports popular",
+        "normal": "Report of popular books",
+        "weak": "books books books counted by loans, branch and month"
+      }
+    }
+  ],
+  "questions": [
+    {
+      "question": "let someone keep a book for longer",
+      "otherNames": "extend loan",
+      "matches": [
+        {"id": "loans-renew", "score": 1.12570332},
+        {"id": "holds-add", "score": 0.354818144},
+        {"id": "returns-create", "score": 0.353041042},
+        {"id": "fines-waive", "score": 0.211988422},
+        {"id": "loans-list", "score": 0.195864442},
+        {"id": "reports-popular", "score": 0.1612968},
+        {"id": "readers-block", "score": 0.149177882},
+        {"id": "loans-create", "score": 0.146272404},
+        {"id": "readers-invite", "score": 0.145648427}
+      ]
+    },
+    {
+      "question": "why does this person have to pay money",
+      "otherNames": "charges fines owed",
+      "matches": [
+        {"id": "fines-list", "score": 1.28741735},
+        {"id": "fines-waive", "score": 0.809273378},
+        {"id": "readers-invite", "score": 0.192264731},
+        {"id": "readers-block", "score": 0.0803447927}
+      ]
+    },
+    {
+      "question": "adding a hold to the queue",
+      "otherNames": "reserve",
+      "matches": [
+        {"id": "holds-add", "score": 2.74667827},
+        {"id": "holds-cancel", "score": 0.447693011}
+      ]
+    },
+    {
+      "question": "who has books that are overdue",
+      "otherNames": "",
+      "matches": [
+        {"id": "loans-list", "score": 1.663231},
+        {"id": "reports-popular", "score": 0.318179967},
+        {"id": "returns-create", "score": 0.226468135},
+        {"id": "loans-create", "score": 0.224225785},
+        {"id": "holds-add", "score": 0.209620845},
+        {"id": "loans-renew", "score": 0.0732542076},
+        {"id": "readers-block", "score": 0.0430203582},
+        {"id": "readers-invite", "score": 0.0420025234}
+      ]
+    },
+    {
+      "question": "the branch is closed on a holiday",
+      "otherNames": "opening hours timetable",
+      "matches": [
+        {"id": "branches-hours", "score": 6.50946804},
+        {"id": "returns-create", "score": 0.0839905575},
+        {"id": "reports-popular", "score": 0.017636856},
+        {"id": "readers-invite", "score": 0.00926830968},
+        {"id": "loans-create", "score": 0.0090934936}
+      ]
+    },
+    {
+      "question": "cancel",
+      "otherNames": "undo remove",
+      "matches": [
+        {"id": "holds-cancel", "score": 0.794268046},
+        {"id": "fines-waive", "score": 0.305075797}
+      ]
+    },
+    {
+      "question": "which books are borrowed the most",
+      "otherNames": "",
+      "matches": [
+        {"id": "loans-create", "score": 1.03200367},
+        {"id": "loans-list", "score": 0.807290346},
+        {"id": "readers-block", "score": 0.795813055},
+        {"id": "readers-invite", "score": 0.60596062},
+        {"id": "reports-popular", "score": 0.237244803},
+        {"id": "returns-create", "score": 0.234210671},
+        {"id": "holds-add", "score": 0.221049531},
+        {"id": "loans-renew", "score": 0.123212032}
+      ]
+    },
+    {
+      "question": "a member lost a book and may not borrow again",
+      "otherNames": "ban suspend reader",
+      "matches": [
+        {"id": "readers-block", "score": 1.47480464},
+        {"id": "readers-invite", "score": 0.458433267},
+        {"id": "loans-create", "score": 0.224117413},
+        {"id": "loans-list", "score": 0.151233615},
+        {"id": "holds-add", "score": 0.0853718831},
+        {"id": "returns-create", "score": 0.0562466983},
+        {"id": "reports-popular", "score": 0.0480998991},
+        {"id": "loans-renew", "score": 0.0414861014},
+        {"id": "fines-list", "score": 0.0120127575},
+        {"id": "fines-waive", "score": 0.00800969803}
+      ]
+    }
+  ]
+}
