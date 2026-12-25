@@ -68,6 +68,7 @@ func TestACatalogueProblemFailsAtLoad(t *testing.T) {
 		"rule query.allShops changes nothing":            {"orders-create", set("rules", []any{map[string]any{"field": "query.allShops"}})},
 		"a read cannot ask":                              {"orders-get", set("ask", "money")},
 		"a JSON body needs a schema":                     {"orders-create", setIn("body", "schema", nil)},
+		"the answer needs a content type":                {"orders-get", setIn("answer", "contentTypes", nil)},
 		"a JSON answer needs a schema":                   {"orders-get", setIn("answer", "schema", nil)},
 		"rows customer[] is not a list":                  {"orders-get", setIn("answer", "rows", "customer[]")},
 		"cursor next is not a field":                     {"orders-get", setIn("answer", "cursor", "next")},

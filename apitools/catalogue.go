@@ -27,7 +27,7 @@ const (
 //
 // Fields of a request are written as query.name, path.name, header.name or body.a.b[].c, and fields of an answer as
 // a.b[].c. A step through a map with free keys is written as *. A field that starts with "*." means every field with
-// that name.
+// that name. In a schema that contains itself, a field is written once, by its outermost path, and means every level.
 type Operation struct {
 	// ID is the name callers use. It is unique in the catalogue.
 	ID string `json:"id"`
@@ -72,7 +72,8 @@ type Operation struct {
 	Answer *Answer `json:"answer,omitempty"`
 }
 
-// Rule applies when a call holds the field with one of the values, or with any value if there are none.
+// Rule applies when a call holds the field with one of the values. Without values it applies whenever the call holds the
+// field, also when that is empty or null.
 type Rule struct {
 	Field  string   `json:"field"`
 	Values []string `json:"values,omitempty"`
@@ -119,7 +120,8 @@ type Preset struct {
 
 // Answer describes what comes back.
 type Answer struct {
-	ContentTypes []string `json:"contentTypes,omitempty"`
+	// ContentTypes are the types that may come back. An answer of any other type is not shown.
+	ContentTypes []string `json:"contentTypes"`
 	// Schema is needed for a JSON answer. Fields it does not declare are dropped.
 	Schema any `json:"schema,omitempty"`
 	// Omit names fields that are never shown. Show names fields that only look secret.

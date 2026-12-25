@@ -68,7 +68,7 @@
       "id": "orders-export", "service": "shop", "method": "POST", "path": "/orders/export", "area": "orders",
       "summary": "Export orders as a table or as lines", "effect": "read",
       "body": {"contentTypes": ["application/json"], "schema": {"type": "object", "properties": {"year": {"type": "integer"}}}},
-      "answer": {"contentTypes": ["text/csv", "application/x-ndjson", "text/plain"], "omit": ["*.hook"]}
+      "answer": {"contentTypes": ["text/csv", "application/x-ndjson", "text/plain", "image/png"], "omit": ["*.hook"]}
     },
     {
       "id": "orders-create", "service": "shop", "method": "POST", "path": "/orders", "area": "orders",

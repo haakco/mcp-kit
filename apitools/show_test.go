@@ -194,7 +194,7 @@ func TestLinesAreCutWhole(t *testing.T) {
 func TestAnswersThatCannotBeShown(t *testing.T) {
 	s := openShop(t, shopHost())
 	const export = `{"operation": "orders-export"}`
-	for contentType, note := range map[string]string{"image/png": "is a file (image/png, 3 bytes)", "application/json": "no JSON answer"} {
+	for contentType, note := range map[string]string{"image/png": "is a file (image/png, 3 bytes)", "application/json": "does not declare"} {
 		s.reply = &Reply{Status: 200, ContentType: contentType, Body: []byte(`"a"`)}
 		var shown shownAnswer
 		if s.call(t, ToolRead, export, &shown); !strings.Contains(shown.Note, note) || shown.Answer != nil || shown.Text != "" {
@@ -210,8 +210,9 @@ func TestAnswersThatCannotBeShown(t *testing.T) {
 	s.refused(t, ToolRead, export, CategoryUnavailable)
 	s.reply = &Reply{Status: 200, ContentType: "text/plain", Body: []byte("a"), IsCut: true}
 	s.refused(t, ToolRead, export, CategoryTooLarge)
-	s.reply = &Reply{Status: 200, ContentType: "text/csv", Body: []byte("id\n1\n")}
-	s.refused(t, ToolRead, `{"operation": "orders-list", "fields": ["id"]}`, CategoryInvalid)
 	s.reply = nil
 	s.refused(t, ToolRead, export, CategoryUnavailable)
+	s = openCatalogue(t, shopHost(), broken(t, "orders-list", setIn("answer", "contentTypes", []string{"application/json", "text/csv"})))
+	s.reply = &Reply{Status: 200, ContentType: "text/csv", Body: []byte("id\n1\n")}
+	s.refused(t, ToolRead, `{"operation": "orders-list", "fields": ["id"]}`, CategoryInvalid)
 }

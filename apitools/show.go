@@ -3,6 +3,7 @@ package apitools
 import (
 	"bytes"
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -27,7 +28,10 @@ func (e *entry) show(schemas schemaSet, reply *Reply, wanted *view) (*shownAnswe
 		return shown, nil
 	case reply.IsCut || len(reply.Body) > MaxReplyBytes:
 		return nil, refuse(CategoryTooLarge, fmt.Sprintf("The answer is larger than %d bytes, so it is not shown.", MaxReplyBytes))
-	case isJSONType(contentType):
+	case !e.Answer.declares(contentType):
+		shown.Note = fmt.Sprintf("The answer came as %q, which the contract does not declare, so it is not shown.", contentType)
+		return shown, nil
+	case isJSONType(contentType) || e.isMislabelled(contentType, reply.Body):
 		return e.showJSON(schemas, reply, wanted, shown)
 	case wanted.picks.isNamed:
 		return nil, invalid("fields", "is only for a JSON answer, and this one is "+contentType)
@@ -42,6 +46,16 @@ func (e *entry) show(schemas schemaSet, reply *Reply, wanted *view) (*shownAnswe
 	return shown, nil
 }
 
+func (answer *Answer) declares(contentType string) bool {
+	return slices.ContainsFunc(answer.ContentTypes, func(declared string) bool { return mediaType(declared) == contentType })
+}
+
+// isMislabelled reports JSON that came as plain text, from an operation that gives both. As text it would be shown
+// without cleaning.
+func (e *entry) isMislabelled(contentType string, body []byte) bool {
+	return e.Answer.Schema != nil && contentType != typeCSV && strings.HasPrefix(contentType, "text/") && json.Valid(body)
+}
+
 func unreadable(contentType string) *Refusal {
 	return refuse(CategoryUnavailable, "The API answered with "+contentType+" that cannot be read.")
 }
@@ -51,12 +65,8 @@ func (e *entry) showJSON(schemas schemaSet, reply *Reply, wanted *view, shown *s
 	if err != nil {
 		return nil, unreadable("JSON")
 	}
-	if e.Answer.Schema == nil {
-		shown.Note = "The contract describes no JSON answer, so it is not shown."
-		return shown, nil
-	}
 	cleaner := newCleaner(e, schemas)
-	known, _ := schemas.expand(e.Answer.Schema)
+	known := schemas.expand(e.Answer.Schema)
 	value = cleaner.clean("", value, known)
 	cleaner.describe(shown)
 	rows, isList := e.rowsOf(value)
@@ -211,7 +221,7 @@ func (e *entry) showLines(schemas schemaSet, reply *Reply, wanted *view, shown *
 		return showText(shown, wanted, "", lines)
 	}
 	cleaner := newCleaner(e, schemas)
-	known, _ := schemas.expand(e.Answer.Schema)
+	known := schemas.expand(e.Answer.Schema)
 	if e.Answer.Schema == nil {
 		known = shape{map[string]any{}}
 	}

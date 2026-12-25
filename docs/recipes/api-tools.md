@@ -55,8 +55,10 @@ How a field is written:
 | `path.shop`, `query.limit`, `header.x-region` | A parameter. Header names are in lower case |
 | `body.lines[].item` | A field of the request body, here in each member of a list |
 | `orders[].customer.name` | A field of the answer |
-| `labels.*.value` | A field under a free key |
+| `body.items.*.shop` | A field under a free key |
 | `*.webhookSecret` | Every field with that name |
+
+In a schema that contains itself, write a field once, by its outermost path. It then means every level.
 
 What a contract does not say, and your generator has to add:
 
@@ -64,16 +66,20 @@ What a contract does not say, and your generator has to add:
 | --- | --- |
 | `effect` | `read` or `write`. A search that uses `POST` is a read |
 | `ask` | Why a person must approve each call, such as `money` |
-| `rules` | The same for some arguments only, such as `{"field": "query.allShops", "values": ["true"], "ask": "every shop"}` |
+| `rules` | The same for some arguments only, such as `{"field": "query.allShops", "values": ["true"], "ask": "every shop"}`. Without `values` it applies whenever the field is there, also when it is empty |
 | `presets` | Fields the caller does not choose: `from` a value of `Access.Fill`, or a fixed `value`. Another value is refused |
 | `inputOmit`, `inputShow` | Fields that hold a secret, and fields that only look like it |
 | `answer.omit`, `answer.show` | The same for answers |
 | `elsewhere` | Where a person does what these tools cannot, such as making a key |
 | `purpose`, `otherNames`, `whenToUse` | The summary that search relies on. Write it in the words of your users |
 
-A field whose name looks secret (`apitools.SecretName`) and that has no decision fails the load. A field that the
-contract does not declare is never sent and never shown. The answer only counts such fields, so a high
-`undeclaredFields` means that the contract is behind.
+A field whose name looks secret (`apitools.SecretName`) and that has no decision fails the load. The names count when they
+are joined or numbered too, such as `PGPASSWORD` and `apiKey2`. A field that the contract does not declare is never sent and never
+shown. The answer only counts such fields, so a high `undeclaredFields` means that the contract is behind. A free key that
+differs from a declared field in capital letters only is refused, because many APIs would read it as that field.
+
+`answer.contentTypes` is required. An answer of any other type is not shown, because what is hidden depends on the type. If
+your API sends JSON without a `Content-Type` header, fix that first: Go then calls it `text/plain`.
 
 The list that a long answer is cut in, and the field with the next page, are found by themselves when there is one list
 at the top and a usual name such as `nextCursor`. Otherwise set `answer.rows` (`"page.items[]"`) and `answer.cursor`.

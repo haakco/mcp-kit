@@ -333,7 +333,8 @@ type Host interface {
 ```
 
 Everything is closed by default. A field that the contract lacks is neither sent nor shown, a field with a secret name
-needs a decision in the catalogue, and a call that asks is sent only after `Approved`. See
+needs a decision in the catalogue, an answer of an undeclared type is not shown, and a call that asks is sent only after
+`Approved`. See
 [the recipe](docs/recipes/api-tools.md).
 
 `wordrank` ranks the operations. It has no knowledge of APIs, so a consumer can use it for other short texts.

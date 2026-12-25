@@ -68,6 +68,11 @@ func openShop(t *testing.T, host *fakeHost) *shop {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return openCatalogue(t, host, data)
+}
+
+func openCatalogue(t *testing.T, host *fakeHost, data []byte) *shop {
+	t.Helper()
 	catalogue, err := Load(data)
 	if err != nil {
 		t.Fatal(err)

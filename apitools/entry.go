@@ -115,7 +115,7 @@ func (c *checker) checkParameters() {
 			c.problem("parameter %q is in %q, not in path, query or header", parameter.Name, parameter.In)
 		}
 		c.parameters[field] = c.compile(field, parameter.Schema)
-		c.input.fields[field], _ = c.schemas.expand(parameter.Schema)
+		c.input.fields[field] = c.schemas.expand(parameter.Schema)
 	}
 	for _, name := range pathNames(c.Path) {
 		if _, declared := c.parameters[InPath+"."+name]; !declared {
@@ -179,7 +179,7 @@ func (c *checker) checkBody() {
 		c.input.fields[path] = field
 	}
 	c.input.loops = declared.loops
-	root, _ := c.schemas.expand(body.Schema)
+	root := c.schemas.expand(body.Schema)
 	c.requiredInBody = map[string]bool{}
 	for _, node := range root {
 		for _, name := range list(node["required"]) {
@@ -246,6 +246,9 @@ func (c *checker) checkRules() {
 
 func (c *checker) checkAnswer() {
 	answer := c.Answer
+	if len(answer.ContentTypes) == 0 {
+		c.problem("the answer needs a content type")
+	}
 	if answer.Schema != nil {
 		c.compile("answer", answer.Schema)
 		c.output = c.schemas.layout("", answer.Schema)
@@ -271,7 +274,7 @@ func (c *checker) findRows() {
 		c.rows, c.hasRows = list, true
 		return
 	}
-	root, _ := c.schemas.expand(c.Answer.Schema)
+	root := c.schemas.expand(c.Answer.Schema)
 	if len(root) > 0 && !root.isFree() && root.allows("array") {
 		c.hasRows = true
 		return

@@ -157,7 +157,7 @@ func (i *inspector) body(value any) {
 		i.values("body", value, nil)
 		return
 	}
-	found, _ := i.schemas.expand(i.entry.Body.Schema)
+	found := i.schemas.expand(i.entry.Body.Schema)
 	i.values("body", value, found)
 }
 
@@ -181,7 +181,7 @@ func (i *inspector) values(path string, value any, known shape) {
 	case []any:
 		var items shape
 		if known != nil {
-			items, _ = i.schemas.expand(known.items()...)
+			items = i.schemas.expand(known.items()...)
 		}
 		for _, item := range typed {
 			i.values(path+"[]", item, items)
@@ -195,7 +195,7 @@ func (i *inspector) values(path string, value any, known shape) {
 
 func (i *inspector) field(parent, name string, value any, known shape) {
 	schemas, kind := known.field(name)
-	children, _ := i.schemas.expand(schemas...)
+	children := i.schemas.expand(schemas...)
 	path := fieldPath(parent, name)
 	switch {
 	case secretText.MatchString(name):
@@ -204,6 +204,8 @@ func (i *inspector) field(parent, name string, value any, known shape) {
 		i.declared(path, value, children)
 	case holdsSecret(name, value):
 		i.secret = path
+	case known.looksDeclared(name):
+		i.unknown = append(i.unknown, path)
 	case kind == fieldOfMap:
 		i.values(fieldPath(parent, "*"), value, children)
 	case kind == fieldFree || known == nil:
@@ -259,22 +261,32 @@ func (e *entry) validate(sent *request) *Refusal {
 	return refusal
 }
 
-// value finds a parameter in the arguments. Header names may be written in any case.
+// lowerHeaders writes header names in lower case, because their case has no meaning. It refuses a name that is there
+// twice, since only one of the two would be checked.
+func (r *request) lowerHeaders() *Refusal {
+	lower := make(map[string]any, len(r.Headers))
+	for name, value := range r.Headers {
+		name = strings.ToLower(name)
+		if _, isTwice := lower[name]; isTwice {
+			return invalid(InHeader+"."+name, "is there twice")
+		}
+		lower[name] = value
+	}
+	r.Headers = lower
+	return nil
+}
+
+// value finds a parameter in the arguments, after lowerHeaders.
 func (r *request) value(parameter *Parameter) (any, bool) {
+	values, name := r.Query, parameter.Name
 	switch parameter.In {
 	case InPath:
-		value, has := r.Path[parameter.Name]
-		return value, has
-	case InQuery:
-		value, has := r.Query[parameter.Name]
-		return value, has
+		values = r.Path
+	case InHeader:
+		values, name = r.Headers, strings.ToLower(name)
 	}
-	for name, value := range r.Headers {
-		if strings.EqualFold(name, parameter.Name) {
-			return value, true
-		}
-	}
-	return nil, false
+	value, has := values[name]
+	return value, has
 }
 
 func collectProblems(root string, err error, problems map[string]string) {

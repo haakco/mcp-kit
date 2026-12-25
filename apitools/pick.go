@@ -63,7 +63,7 @@ func (e *entry) pick(schemas schemaSet, fields []string) (*picks, *Refusal) {
 	if e.Answer == nil || e.Answer.Schema == nil {
 		return nil, invalid("fields", "is only for answers with declared fields")
 	}
-	root, _ := schemas.expand(e.Answer.Schema)
+	root := schemas.expand(e.Answer.Schema)
 	row := e.rowShape(schemas, root)
 	var outside, inRow []string
 	wantsRows := false
@@ -103,10 +103,10 @@ func (e *entry) rowShape(schemas schemaSet, root shape) shape {
 	if e.rows != "" {
 		for _, step := range strings.Split(e.rows, ".") {
 			next, _ := root.field(step)
-			root, _ = schemas.expand(next...)
+			root = schemas.expand(next...)
 		}
 	}
-	row, _ := schemas.expand(root.items()...)
+	row := schemas.expand(root.items()...)
 	return row
 }
 
@@ -114,13 +114,13 @@ func (e *entry) rowShape(schemas schemaSet, root shape) shape {
 func (set schemaSet) hasField(at shape, field string) bool {
 	for _, step := range strings.Split(field, ".") {
 		for at.allows("array") && !at.isFree() && !at.allows("object") {
-			at, _ = set.expand(at.items()...)
+			at = set.expand(at.items()...)
 		}
 		next, kind := at.field(step)
 		if kind == fieldUnknown || kind == fieldFree {
 			return kind == fieldFree
 		}
-		at, _ = set.expand(next...)
+		at = set.expand(next...)
 	}
 	return true
 }

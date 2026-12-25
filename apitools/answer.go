@@ -79,7 +79,7 @@ func (c *cleaner) clean(path string, value any, known shape) any {
 	path = c.entry.output.at(path)
 	switch typed := value.(type) {
 	case []any:
-		items, _ := c.schemas.expand(known.items()...)
+		items := c.schemas.expand(known.items()...)
 		clean := make([]any, 0, len(typed))
 		for _, item := range typed {
 			clean = append(clean, c.clean(path+"[]", item, items))
@@ -99,7 +99,7 @@ func (c *cleaner) clean(path string, value any, known shape) any {
 
 func (c *cleaner) field(parent, name string, value any, known shape) (shown any, isShown bool) {
 	schemas, kind := known.field(name)
-	children, _ := c.schemas.expand(schemas...)
+	children := c.schemas.expand(schemas...)
 	path := fieldPath(parent, name)
 	switch kind {
 	case fieldDeclared:

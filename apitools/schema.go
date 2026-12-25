@@ -2,6 +2,7 @@ package apitools
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -22,8 +23,9 @@ const (
 	fieldFree                      // the contract allows anything here
 )
 
-// expand returns the shape of a schema and the names of the shared schemas it went through.
-func (set schemaSet) expand(schemas ...any) (found shape, through []string) {
+// expand returns the shape of a schema. It follows references.
+func (set schemaSet) expand(schemas ...any) shape {
+	var found shape
 	seen := map[string]bool{}
 	var visit func(schema any)
 	visit = func(schema any) {
@@ -40,7 +42,6 @@ func (set schemaSet) expand(schemas ...any) (found shape, through []string) {
 			isComposite = true
 			if name := strings.TrimPrefix(ref, schemaRefPrefix); !seen[name] {
 				seen[name] = true
-				through = append(through, name)
 				visit(set[name])
 			}
 		}
@@ -57,7 +58,7 @@ func (set schemaSet) expand(schemas ...any) (found shape, through []string) {
 	for _, schema := range schemas {
 		visit(schema)
 	}
-	return found.withoutLooseParts(), through
+	return found.withoutLooseParts()
 }
 
 func hasStructure(node map[string]any) bool {
@@ -144,6 +145,38 @@ func (s shape) mapValues() (schemas []any, kind fieldKind) {
 	return nil, kind
 }
 
+// looksDeclared reports a name that differs from a declared field in capital letters only. Many APIs would read it as
+// that field.
+func (s shape) looksDeclared(name string) bool {
+	for _, node := range s {
+		properties, _ := node["properties"].(map[string]any)
+		for declared := range properties {
+			if strings.EqualFold(declared, name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isSame reports whether two shapes come from the same places of the contract, apart from parts without fields or
+// members, such as null.
+func (s shape) isSame(other shape) bool {
+	return maps.Equal(s.containers(), other.containers())
+}
+
+func (s shape) containers() map[uintptr]bool {
+	found := map[uintptr]bool{}
+	for _, node := range s {
+		for _, keyword := range []string{"properties", "patternProperties", "additionalProperties", "items", "prefixItems"} {
+			if _, has := node[keyword]; has {
+				found[reflect.ValueOf(node).Pointer()] = true
+			}
+		}
+	}
+	return found
+}
+
 // items finds the schemas of the members of a list.
 func (s shape) items() []any {
 	var schemas []any
@@ -186,39 +219,49 @@ type layout struct {
 	loops map[string]string
 }
 
+// step is one place on the way down to another.
+type step struct {
+	path  string
+	shape shape
+}
+
 func (set schemaSet) layout(root string, schema any) *layout {
 	result := &layout{fields: map[string]shape{}, loops: map[string]string{}}
-	set.visit(result, root, []any{schema}, map[string]string{})
+	set.visit(result, step{path: root, shape: set.expand(schema)}, nil)
 	return result
 }
 
-func (set schemaSet) visit(result *layout, path string, schemas []any, above map[string]string) {
-	found, through := set.expand(schemas...)
-	above = maps.Clone(above)
-	for _, name := range through {
-		if first, isLoop := above[name]; isLoop {
-			result.loops[path] = first
+func (set schemaSet) visit(result *layout, at step, above []step) {
+	if len(at.shape.containers()) == 0 {
+		return
+	}
+	for _, earlier := range above {
+		if at.shape.isSame(earlier.shape) {
+			result.loops[at.path] = earlier.path
 			return
 		}
-		above[name] = path
 	}
-	for _, node := range found {
+	above = append(slices.Clone(above), at)
+	below := func(path string, schemas []any) shape {
+		found := set.expand(schemas...)
+		set.visit(result, step{path: path, shape: found}, above)
+		return found
+	}
+	for _, node := range at.shape {
 		properties, _ := node["properties"].(map[string]any)
 		for name := range properties {
-			fieldAt := fieldPath(path, name)
-			if _, isDone := result.fields[fieldAt]; isDone {
-				continue
+			path := fieldPath(at.path, name)
+			if _, isDone := result.fields[path]; !isDone {
+				children, _ := at.shape.field(name)
+				result.fields[path] = below(path, children)
 			}
-			children, _ := found.field(name)
-			result.fields[fieldAt], _ = set.expand(children...)
-			set.visit(result, fieldAt, children, above)
 		}
 	}
-	if values, kind := found.mapValues(); kind == fieldOfMap {
-		set.visit(result, fieldPath(path, "*"), values, above)
+	if values, kind := at.shape.mapValues(); kind == fieldOfMap {
+		below(fieldPath(at.path, "*"), values)
 	}
-	if found.allows("array") && !found.isFree() {
-		set.visit(result, path+"[]", found.items(), above)
+	if at.shape.allows("array") {
+		below(at.path+"[]", at.shape.items())
 	}
 }
 
