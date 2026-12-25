@@ -202,6 +202,9 @@ func (c *checker) checkInputMarks() {
 		if (preset.From == "") == (preset.Value == nil) {
 			c.problem("preset %s needs either from or value", preset.Field)
 		}
+		if preset.OpenTo != "" && preset.From == "" {
+			c.problem("preset %s is fixed, so it cannot be open", preset.Field)
+		}
 	}
 }
 

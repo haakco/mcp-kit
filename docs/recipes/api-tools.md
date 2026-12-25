@@ -67,7 +67,7 @@ What a contract does not say, and your generator has to add:
 | `effect` | `read` or `write`. A search that uses `POST` is a read |
 | `ask` | Why a person must approve each call, such as `money` |
 | `rules` | The same for some arguments only, such as `{"field": "query.allShops", "values": ["true"], "ask": "every shop"}`. Without `values` it applies whenever the field is there, also when it is empty |
-| `presets` | Fields the caller does not choose: `from` a value of `Access.Fill`, or a fixed `value`. Another value is refused |
+| `presets` | Fields the caller does not choose: `from` a value of `Access.Fill`, or a fixed `value`. Another value is refused, unless the caller has the grant in `openTo` |
 | `inputOmit`, `inputShow` | Fields that hold a secret, and fields that only look like it |
 | `answer.omit`, `answer.show` | The same for answers |
 | `elsewhere` | Where a person does what these tools cannot, such as making a key |
@@ -95,7 +95,8 @@ type Host interface {
 ```
 
 - **`Access`** names the caller. `Sees` decides which operations exist for them. Without it nothing is found.
-  `Fill` holds the values for presets, such as the shop they act in. `Check` applies rules of your own to a request before
+  `Fill` holds the values for presets, such as the shop they act in. `Grants` names the presets that they may give another
+  value, such as a branch of that shop. Your API has to check that value. `Check` applies rules of your own to a request before
   it is shown, approved or sent, such as "only inside this shop".
 - **`Send`** calls the API that `call.Operation.Service` names, with the caller's own credentials. It never follows a redirect to
   another host, never repeats a change and stops reading at `MaxReplyBytes`. Your API still checks every permission.

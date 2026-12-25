@@ -116,6 +116,8 @@ type Preset struct {
 	Field string `json:"field"`
 	From  string `json:"from,omitempty"`
 	Value any    `json:"value,omitempty"`
+	// OpenTo names the grant of Access.Grants that lets a caller give another value. The API has to check that value.
+	OpenTo string `json:"openTo,omitempty"`
 }
 
 // Answer describes what comes back.

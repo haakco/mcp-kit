@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 )
 
@@ -40,6 +41,8 @@ type Access struct {
 	// Fill holds the values for Preset.From. MissingFill tells a caller without such a value what to do.
 	Fill        map[string]string
 	MissingFill string
+	// Grants holds the values for Preset.OpenTo.
+	Grants []string
 	// Sees says whether the caller may know of an operation. Without it nothing is found.
 	Sees func(*Operation) bool
 	// Allows says whether the caller may use an operation. Without it the answer is AllowedNotKnown, and the API decides.
@@ -47,6 +50,10 @@ type Access struct {
 	// Check applies the Host's own rules to a request that fits the contract, also in a dry run and before Approve. A
 	// refusal stops the call. Without it nothing more is checked.
 	Check func(*Call) *Refusal
+}
+
+func (a *Access) opens(preset *Preset) bool {
+	return preset.OpenTo != "" && slices.Contains(a.Grants, preset.OpenTo)
 }
 
 func (a *Access) sees(operation *Operation) bool { return a.Sees != nil && a.Sees(operation) }

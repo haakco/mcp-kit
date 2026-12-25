@@ -61,7 +61,7 @@ func newFinder(catalogue *Catalogue, guides []Guide) (*finder, error) {
 }
 
 func (e *entry) document() wordrank.Document {
-	required, optional := e.fieldNames()
+	required, optional := e.fieldNames(&Access{})
 	return wordrank.Document{
 		ID: e.ID,
 		Own: wordrank.Text{
@@ -77,12 +77,16 @@ func joinWords(first string, rest ...string) string {
 	return strings.TrimSpace(first + " " + strings.Join(rest, " "))
 }
 
-// fieldNames lists what a caller gives: parameters and the first level of the body, without presets and secrets.
-func (e *entry) fieldNames() (required, optional []string) {
+// fieldNames lists what a caller gives: parameters and the first level of the body, without secrets and without presets
+// that this caller cannot change.
+func (e *entry) fieldNames(access *Access) (required, optional []string) {
 	add := func(field string, isRequired bool) {
-		isPreset := slices.ContainsFunc(e.Presets, func(preset Preset) bool { return preset.Field == field })
+		preset := slices.IndexFunc(e.Presets, func(preset Preset) bool { return preset.Field == field })
+		isPreset := preset >= 0
 		switch {
-		case isPreset || isMarked(e.InputOmit, field):
+		case isMarked(e.InputOmit, field) || (isPreset && !access.opens(&e.Presets[preset])):
+		case isPreset:
+			optional = append(optional, field)
 		case isRequired:
 			required = append(required, field)
 		default:
@@ -199,7 +203,7 @@ func (f *finder) areas(access *Access) map[string]int {
 }
 
 func (e *entry) hit(access *Access) hit {
-	required, optional := e.fieldNames()
+	required, optional := e.fieldNames(access)
 	if more := len(optional) - maxListedFields; more > 0 {
 		optional = append(optional[:maxListedFields], fmt.Sprintf("and %d more", more))
 	}

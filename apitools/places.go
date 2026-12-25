@@ -45,26 +45,27 @@ func (b *builder) eachObject(visit func(path string, object map[string]any, know
 
 // addPresets fills the fields that the caller does not choose.
 func (b *builder) addPresets() *Refusal {
-	inBody := map[string]any{}
+	inBody := map[string]*filling{}
 	for i := range b.Presets {
 		preset := &b.Presets[i]
 		value, refusal := b.presetValue(preset)
 		if refusal != nil {
 			return refusal
 		}
+		fill := &filling{value: value, isOpen: b.access.opens(preset)}
 		place, name, _ := strings.Cut(preset.Field, ".")
-		isSame := true
+		isAllowed := true
 		switch place {
 		case InPath:
-			isSame = setParameter(&b.sent.Path, name, value)
+			isAllowed = fill.set(&b.sent.Path, name)
 		case InQuery:
-			isSame = setParameter(&b.sent.Query, name, value)
+			isAllowed = fill.set(&b.sent.Query, name)
 		case InHeader:
-			isSame = setParameter(&b.sent.Headers, name, value)
+			isAllowed = fill.set(&b.sent.Headers, name)
 		default:
-			inBody[preset.Field] = value
+			inBody[preset.Field] = fill
 		}
-		if !isSame {
+		if !isAllowed {
 			return otherThanPreset(preset.Field)
 		}
 	}
@@ -93,23 +94,33 @@ func otherThanPreset(field string) *Refusal {
 
 // presetBody sets fields in every object that the contract gives them to. It does not make missing objects, apart from
 // the body itself: a part that the caller left out names nothing.
-func (b *builder) presetBody(values map[string]any) *Refusal {
+func (b *builder) presetBody(fillings map[string]*filling) *Refusal {
 	if b.sent.Body == nil {
 		b.sent.Body = map[string]any{}
 	}
 	var refusal *Refusal
 	b.eachObject(func(path string, object map[string]any, known shape) {
-		for field, value := range values {
+		for field, fill := range fillings {
 			name, isBelow := strings.CutPrefix(field, path+".")
 			if _, kind := known.field(name); !isBelow || kind != fieldDeclared {
 				continue
 			}
-			if !setParameter(&object, name, copied(value)) {
+			if !fill.set(&object, name) {
 				refusal = otherThanPreset(field)
 			}
 		}
 	})
 	return refusal
+}
+
+// filling is the value of a preset. If it is open, a value that the caller gave stays.
+type filling struct {
+	value  any
+	isOpen bool
+}
+
+func (f *filling) set(values *map[string]any, name string) bool {
+	return setParameter(values, name, copied(f.value)) || f.isOpen
 }
 
 // setParameter sets a value, or reports whether the caller gave the same one.
@@ -204,12 +215,12 @@ func (r *Rule) matches(value any) bool {
 		return slices.ContainsFunc(items, r.matches)
 	}
 	return slices.ContainsFunc(r.Values, func(wanted string) bool {
-		return strings.EqualFold(wanted, wireText(value)) || isSameNumber(wanted, value)
+		return strings.EqualFold(wanted, wireText(value)) || isAllowedNumber(wanted, value)
 	})
 }
 
-// isSameNumber knows that 1.0 is 1.
-func isSameNumber(wanted string, value any) bool {
+// isAllowedNumber knows that 1.0 is 1.
+func isAllowedNumber(wanted string, value any) bool {
 	number, isNumber := value.(json.Number)
 	if !isNumber {
 		return false
