@@ -95,7 +95,8 @@ type Host interface {
 ```
 
 - **`Access`** names the caller. `Sees` decides which operations exist for them. Without it nothing is found.
-  `Fill` holds the values for presets, such as the shop they act in.
+  `Fill` holds the values for presets, such as the shop they act in. `Check` applies rules of your own to a request before
+  it is shown, approved or sent, such as "only inside this shop".
 - **`Send`** calls the API that `call.Operation.Service` names, with the caller's own credentials. It never follows a redirect to
   another host, never repeats a change and stops reading at `MaxReplyBytes`. Your API still checks every permission.
 - **`Approve`** is asked before each call with an `Ask`. The zero `Decision` refuses, and so does an error.

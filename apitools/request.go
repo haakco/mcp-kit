@@ -61,6 +61,9 @@ func (e *entry) newCall(schemas schemaSet, access *Access, sent *request, given 
 	call.MadeIdempotencyKey = madeKey
 	call.Ask, call.Scope = build.applyRules()
 	call.Fingerprint = call.fingerprint()
+	if access.Check != nil {
+		return call, access.Check(call)
+	}
 	return call, nil
 }
 

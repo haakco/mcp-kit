@@ -240,3 +240,26 @@ func TestCallersDoNotShareTheirPlaces(t *testing.T) {
 		t.Fatal("a caller without open calls is still counted")
 	}
 }
+
+func TestTheRuleOfTheHostComesBeforeEverything(t *testing.T) {
+	const everyShop = `{"operation": "orders-create", "mode": "MODE", "query": {"allShops": true}, "body": {"item": "tea"}}`
+	for _, mode := range []string{modeDryRun, modeConfirm} {
+		s := openShop(t, shopHost())
+		s.access.Check = func(call *Call) *Refusal {
+			if call.Scope != "platform" || call.Path != "/orders" || call.Fingerprint == "" {
+				t.Errorf("checked %s with scope %q and fingerprint %q", call.Path, call.Scope, call.Fingerprint)
+			}
+			return refuse(CategoryNotAllowed, "Only this shop.")
+		}
+		refusal := s.refused(t, ToolWrite, strings.Replace(everyShop, "MODE", mode, 1), CategoryNotAllowed)
+		if refusal.Message != "Only this shop." || len(s.asked) != 0 {
+			t.Errorf("%s: refusal = %+v, asked %d", mode, refusal, len(s.asked))
+		}
+		s.sentNothing(t)
+	}
+	s := openShop(t, shopHost())
+	s.access.Check = func(*Call) *Refusal { return refuse(CategoryNotAllowed, "Closed.") }
+	s.refused(t, ToolRead, `{"operation": "orders-list"}`, CategoryNotAllowed)
+	s.access.Check = func(*Call) *Refusal { return nil }
+	s.call(t, ToolRead, `{"operation": "orders-list"}`, &shownAnswer{})
+}

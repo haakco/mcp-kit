@@ -44,6 +44,9 @@ type Access struct {
 	Sees func(*Operation) bool
 	// Allows says whether the caller may use an operation. Without it the answer is AllowedNotKnown, and the API decides.
 	Allows func(*Operation) Allowed
+	// Check applies the Host's own rules to a request that fits the contract, also in a dry run and before Approve. A
+	// refusal stops the call. Without it nothing more is checked.
+	Check func(*Call) *Refusal
 }
 
 func (a *Access) sees(operation *Operation) bool { return a.Sees != nil && a.Sees(operation) }
